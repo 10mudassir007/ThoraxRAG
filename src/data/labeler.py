@@ -118,11 +118,11 @@ _ABDOMINAL_ORGAN_RE = re.compile(
 
 _HEDGE_RE = re.compile(
     r"\b(?:"
-    r"possible|possibly|probable|probably|subtle|"
-    r"question(?:able|\s+of)?|suspect(?:ed|s)?|suspicious(?:\s+for|\s+of)?|"
+    r"possible|possibly|probable|probably|presumably|subtle|"
+    r"question(?:able|\s+of)?|suspect(?:ed|s)?|suspicio(?:us|n)(?:\s+for|\s+of)?|"
     r"(?:may|might|could)\s+(?:represent|reflect|be|indicate)|"
     r"cannot\s+(?:be\s+)?exclud(?:e|ed)|not\s+(?:entirely\s+|completely\s+)?excluded|"
-    r"suggest(?:s|ive)?(?:\s+of)?|versus|vs\.?"
+    r"suggest(?:s|ing|ive)?(?:\s+of)?|versus|vs\.?"
     r")\b",
     re.IGNORECASE,
 )
@@ -258,11 +258,9 @@ _TEXT_RULES: dict[str, re.Pattern[str]] = {
     ),
     "vascular_calcification": re.compile(
         r"\b(?:"
-        r"atherosclerosis|atherosclerotic(?:\s+vascular)?(?:\s+(?:calcification|disease|changes?))?|"
-        r"aortic\s+(?:atherosclerotic\s+)?(?:vascular\s+)?calcification(?:s)?|"
-        r"calcification(?:s)?\s+(?:of|in|along)\s+(?:the\s+)?(?:thoracic\s+|abdominal\s+)?aorta|"
-        r"calcified\s+(?:thoracic\s+)?aorta|vascular\s+calcification(?:s)?|"
-        r"coronary\s+(?:artery\s+)?calcification(?:s)?|mitral\s+(?:annular|valve)\s+calcification(?:s)?"
+        r"(?:aortic|thoracic\s+aorta|aorta|vascular|atherosclero\w*|coronary(?:\s+artery)?)\s+"
+        r"(?:\w+\s+){0,3}calcif\w*|"
+        r"calcif\w*\s+(?:\w+\s+){0,4}(?:aortic|aorta|vascular|atherosclero\w*|coronary(?:\s+artery)?)"
         r")\b",
         re.IGNORECASE,
     ),
@@ -319,9 +317,16 @@ _CLAUSE_BLOCKERS: dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "nodule_mass": re.compile(
-        r"\b(?:to\s+identify|detecting|to\s+evaluate|further\s+evaluation|fracture(?:s|d)?)\b",
+        r"\b(?:to\s+identify|detecting|to\s+evaluate|further\s+evaluation|"
+        r"fracture(?:s|d)?|nipple\s+shadow(?:s)?)\b",
         re.IGNORECASE,
     ),
+    "vascular_calcification": re.compile(r"\bmitral\s+annular\b", re.IGNORECASE),
+}
+
+# Finding-specific clause requirements: must also match in the clause for the finding to fire.
+_CLAUSE_REQUIREMENTS: dict[str, re.Pattern[str]] = {
+    "calcified_granuloma": re.compile(r"calcif", re.IGNORECASE),
 }
 
 
@@ -433,6 +438,9 @@ def _is_negated_in_clause(clause: str, match: re.Match[str]) -> bool:
 def _clause_matches_finding(clause: str, finding: str, pattern: re.Pattern[str]) -> bool:
     blocker = _CLAUSE_BLOCKERS.get(finding)
     if blocker is not None and blocker.search(clause):
+        return False
+    req = _CLAUSE_REQUIREMENTS.get(finding)
+    if req is not None and not req.search(clause):
         return False
     cleaned_clause = _mask_same_len(clause, _BOILERPLATE_DISCLAIMER_RE)
     return any(

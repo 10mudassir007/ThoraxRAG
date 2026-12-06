@@ -212,3 +212,49 @@ def test_cxr3170_suppression_and_batch3_traps() -> None:
         row = studies.loc[sid]
         res_o = label_study(row["mesh_tags"], row["findings"], row["impression"], study_id=sid)
         assert res_o.labels == ["normal"]
+
+
+def test_nipple_shadow_vascular_calcif_granuloma_and_hedges() -> None:
+    res_nipple = label_study(
+        mesh_tags=[],
+        findings="Small nodular density likely represents nipple shadow.",
+        impression="",
+    )
+    assert "nodule_mass" not in res_nipple.labels
+
+    res_femoral = label_study(
+        mesh_tags=[],
+        findings="Extensive atherosclerotic vascular disease throughout the superficial femoral artery.",
+        impression="",
+    )
+    assert "vascular_calcification" not in res_femoral.labels
+
+    res_mitral = label_study(
+        mesh_tags=[],
+        findings="Mitral annular calcifications with aortic vascular calcification.",
+        impression="",
+    )
+    assert "vascular_calcification" not in res_mitral.labels
+
+    res_aorta_calc = label_study(
+        mesh_tags=[],
+        findings="Atherosclerotic calcification of the thoracic aorta.",
+        impression="",
+    )
+    assert "vascular_calcification" in res_aorta_calc.labels
+
+    res_bare_gran = label_study(
+        mesh_tags=[],
+        findings="Stable lingular nodule, presumably granuloma.",
+        impression="",
+    )
+    assert "calcified_granuloma" not in res_bare_gran.labels
+    assert "nodule_mass" in res_bare_gran.labels
+    assert "nodule_mass" in res_bare_gran.hedged_findings
+
+    res_hedges = label_study(
+        mesh_tags=[],
+        findings="Suspicion for small bilateral pleural effusions. Opacity suggesting pneumonia.",
+        impression="",
+    )
+    assert {"pleural_effusion_or_blunting", "opacity_consolidation"} <= set(res_hedges.hedged_findings)
