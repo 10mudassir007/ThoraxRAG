@@ -1,0 +1,15 @@
+[project]
+name = "medrag"
+version = "0.1.0"
+description = "Chest X-ray similar-case retrieval over the IU X-Ray collection"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "pyarrow>=17.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
