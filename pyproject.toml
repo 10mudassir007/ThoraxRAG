@@ -1,5 +1,5 @@
 [project]
-name = "medrag"
+name = "thoraxrag"
 version = "0.1.0"
 description = "Chest X-ray similar-case retrieval over the IU X-Ray collection"
 readme = "README.md"
