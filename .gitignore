@@ -17,6 +17,10 @@ ENV/
 # Data (top-level dataset directory only)
 /data/
 
+# Logs
+/logs/
+*.log
+
 # Distribution / packaging
 build/
 dist/
@@ -31,3 +35,6 @@ dist/
 .DS_Store
 Thumbs.db
 
+
+# Browser automation scratch files
+/.playwright-mcp/

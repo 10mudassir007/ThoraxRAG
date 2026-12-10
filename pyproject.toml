@@ -5,11 +5,31 @@ description = "Chest X-ray similar-case retrieval over the IU X-Ray collection"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "open-clip-torch>=2.26",
     "pandas>=2.2",
+    "pillow>=10.0",
     "pyarrow>=17.0",
+    "qdrant-client>=1.18",
+    "scikit-learn==1.8.0",
+    "torch>=2.2",
+    "tqdm>=4.66",
+    "transformers>=4.40",
+]
+
+[project.optional-dependencies]
+demo = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    "google-genai>=1.0",
+    "python-dotenv>=1.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

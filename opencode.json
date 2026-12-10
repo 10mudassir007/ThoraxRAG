@@ -1,0 +1,17 @@
+{
+  "mcp": {
+    "servers": {
+      "qdrant": {
+        "type": "local",
+        "command": [
+          "uvx",
+          "mcp-server-qdrant"
+        ],
+        "environment": {
+          "QDRANT_LOCAL_PATH": "data/qdrant_local",
+          "COLLECTION_NAME": "mcp_memory"
+        }
+      }
+    }
+  }
+}
