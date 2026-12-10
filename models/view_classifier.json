@@ -1,0 +1,9 @@
+{
+  "embedding_model": "hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224",
+  "sklearn_version": "1.8.0",
+  "n_train": 5233,
+  "label_order": [
+    "lateral",
+    "frontal"
+  ]
+}

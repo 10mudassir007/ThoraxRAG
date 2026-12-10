@@ -17,6 +17,10 @@ ENV/
 # Data (top-level dataset directory only)
 /data/
 
+# Logs
+/logs/
+*.log
+
 # Distribution / packaging
 build/
 dist/
