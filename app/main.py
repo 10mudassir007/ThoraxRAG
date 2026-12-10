@@ -4,13 +4,12 @@
 #                                                                             #
 #   TEST ONLY - NOT PRODUCTION CODE.                                          #
 #                                                                             #
-#   Every endpoint lives under ``/test/`` on purpose.  This module exists to  #
-#   exercise ``src/search.py`` by hand: upload 1-2 chest X-rays or pick an IU  #
-#   X-Ray study, look at the top-10 retrieved cases, and eyeball the labels   #
-#   and reports.  It is not hardened, has no auth, no rate limiting and no    #
-#   upload hygiene beyond a size/type check.  When testing is finished,       #
-#   delete ``app/main.py`` and ``app/static/index.html`` and nothing else in  #
-#   the project depends on them.                                              #
+#   Retrieval endpoints live under ``/test/`` on purpose.  The grounded QA     #
+#   endpoint is ``POST /api/ask``.  This module exists to exercise              #
+#   ``src/search.py`` and ``src/rag/`` by hand.  It is not hardened, has no    #
+#   auth, no rate limiting and no upload hygiene beyond a size/type check.     #
+#   When testing is finished, delete ``app/main.py`` and                        #
+#   ``app/static/index.html`` and nothing else in the project depends on them.  #
 #                                                                             #
 ###############################################################################
 
@@ -33,6 +32,7 @@ Endpoints (all test-only)
     POST /test/search/study         {"study_id": ..., "k": 10}
     POST /test/search/images        multipart ``files`` (1-2) + ``k``
     GET  /test/images/{image_id}    dataset image file
+    POST /api/ask                   grounded QA (question, optional images/study_id)
 
 The API never predicts labels for the query.  For a dataset study it shows the
 study's *dataset* labels (IU X-Ray annotations) for comparison; for an upload it
@@ -60,6 +60,9 @@ from starlette.concurrency import run_in_threadpool
 
 import src.search as search_mod
 from src.data.labeler import label_dataframe
+from src.rag import config as rag_config
+from src.rag.generate import gemini_available
+from src.rag.pipeline import ask as rag_ask
 
 logger = logging.getLogger("thoraxrag.test_api")
 
@@ -80,6 +83,7 @@ TEST_ONLY_NOTE = (
 )
 
 MAX_UPLOADS = 2
+RAG_MAX_UPLOADS = 2
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 ALLOWED_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 VIEW_ORDER = {"frontal": 0, "lateral": 1}
@@ -273,6 +277,33 @@ def _result_card(
     }
 
 
+def _rag_public_section(section: dict, corpus: DemoCorpus) -> dict:
+    """Add image URLs and drop filesystem paths from a RAG section."""
+    cases = []
+    for case in section["cases"]:
+        study = corpus.studies.get(str(case["study_id"]), {})
+        images = _public_images(study) if study else []
+        cases.append(
+            {
+                "study_id": case["study_id"],
+                "score": case["score"],
+                "section": case["section"],
+                "labels": case["labels"],
+                "fold": case.get("fold"),
+                "findings": case.get("findings", ""),
+                "impression": case.get("impression", ""),
+                "images": images,
+            }
+        )
+    return {
+        "section": section["section"],
+        "title": section["title"],
+        "n_cases": section["n_cases"],
+        "cases": cases,
+        "stats": section["stats"],
+    }
+
+
 def _target_description() -> str | None:
     """Describe the Qdrant target picked by src.search (single shared client)."""
     search_mod.get_client()
@@ -437,6 +468,13 @@ def health() -> dict[str, object]:
         "sklearn_version": bundle["sklearn_version"],
         "created_at": bundle.get("created_at"),
         "label_share": get_label_share_stats(),
+        "rag": {
+            "enabled": True,
+            "gemini_configured": gemini_available(),
+            "gemini_model": rag_config.GEMINI_MODEL or None,
+            "weak_text_threshold": rag_config.WEAK_TEXT_THRESHOLD,
+            "endpoint": "/api/ask",
+        },
     }
 
 
@@ -543,6 +581,56 @@ async def search_images(
         "k": k,
         "results": [_result_card(result, corpus) for result in results],
     }
+
+
+@app.post("/api/ask")
+async def ask_question(
+    question: str = Form(..., min_length=1, description="Free-text question"),
+    study_id: str | None = Form(None, description="Optional dataset study ID"),
+    files: list[UploadFile] | None = File(None, description="Optional 1-2 images"),
+) -> dict[str, object]:
+    """Grounded QA over retrieved cases (image arm + text arm)."""
+    question = question.strip()
+    if not question:
+        raise HTTPException(400, "question must not be empty")
+    uploads = files or []
+    if len(uploads) > RAG_MAX_UPLOADS:
+        raise HTTPException(
+            400, f"upload at most {RAG_MAX_UPLOADS} images, received {len(uploads)}"
+        )
+    study = study_id.strip().upper() if study_id and study_id.strip() else None
+    if study is not None and study not in get_corpus().studies:
+        raise HTTPException(404, f"study {study!r} has no images in the dataset")
+
+    directory = Path(tempfile.mkdtemp(prefix="medrag-ask-"))
+    try:
+        paths = [
+            await _save_upload(upload, directory, index)
+            for index, upload in enumerate(uploads)
+        ]
+        result = await run_in_threadpool(
+            partial(
+                rag_ask,
+                question,
+                image_paths=paths or None,
+                study_id=study,
+            )
+        )
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - surface the failure to the test UI
+        logger.exception("RAG ask failed")
+        raise HTTPException(500, f"ask failed: {exc}") from exc
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+    corpus = get_corpus()
+    result["sections"] = [
+        _rag_public_section(section, corpus) for section in result.get("sections", [])
+    ]
+    return result
 
 
 @app.get("/test/images/{image_id}")

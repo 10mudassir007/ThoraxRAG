@@ -66,7 +66,7 @@ Removing `normal` candidates raises P@10 for both systems because it removes a l
 
 ## Limitations
 
-- **Label precision is not formally measured.** The labels are a proxy built from MeSH terms plus negation-aware text rules, and `normal` / `other_abnormal` are fallback buckets with no MeSH mapping. A 51-row stratified sample (22 MeSH-derived and 29 text-rule rows) is in `data/processed/hand_check.csv`, but its `correct` column is not filled in the committed copy. An informal pass suggested roughly **95%** precision for MeSH-derived labels and **80%** for text-rule labels. Treat those as provisional, small-sample, single-annotator numbers, not a measured estimate.
+- **Label precision is not measured.** The labels are a proxy built from MeSH terms plus negation-aware text rules, and `normal` / `other_abnormal` are fallback buckets with no MeSH mapping. `src/data/build_hand_check.py` and `score_hand_check.py` can generate and score a human sample, but no filled sample is committed, so this repository makes no measured precision claim.
 - **The supervised projection optimizes agreement with the labeler.** It may discard visual similarity that matters clinically but is outside the 17 tracked labels. A 17-d bottleneck cannot represent everything in a chest radiograph.
 - **Hit@10 barely improved from centering to the projection.** Mean-centered hit@10 was **70.00%** and supervised was **70.38%**; the projection's gain is precision within the top 10, not finding a relevant case at all. If a use case needs recall, this system is not enough.
 - **`nodule_mass` and `other_abnormal` remain near chance.** Supervised P@10 is **5.87%** for `nodule_mass` (95% CI **4.73 to 7.12**) against a **4.75%** prevalence chance, and **5.71%** for `other_abnormal` (95% CI **4.66 to 6.65**) against **4.94%**. The rarest and least specific labels are still weak.
@@ -171,10 +171,11 @@ $env:QDRANT_LOCAL_PATH = "data/qdrant_local"
 
 Open <http://127.0.0.1:7860/test/>. Interactive docs are at <http://127.0.0.1:7860/docs> and are marked test-only.
 
-The page has two modes:
+The page has three modes:
 
 - **Dataset study** — pick a study ID. The study is excluded from its own results, its dataset labels and report are shown, and each result card highlights the labels it shares with the query study.
 - **Upload images** — upload one or two chest X-rays. The upload is embedded and searched only; no labels or probabilities are predicted for it.
+- **Ask a question** — ask about similar cases, optionally with a dataset study ID or one or two images. The answer cites retrieved cases as links to their cards, and each retrieved section shows its own label counts next to the corpus base rate.
 
 Rank is shown prominently on every card. Scores are labeled **similarity in model space, not a probability**. The fixed banner reads: *"Research prototype. Retrieves similar past cases from IU X-Ray. It does not diagnose. Labels shown belong to the retrieved cases, not to your image."* The footer shows the active Qdrant target, `index_version`, and the held-out top-10 label-sharing statistic: *"For a query showing finding L, on average 21.6% of the top 10 results also carry L (chance: 9.5%)."* Both percentages are read live from `results/projection.csv`. The dataset-study mode re-projects the query with the all-data model, so its query vector is in-sample; see the limitation above.
 
@@ -190,6 +191,76 @@ $env:QDRANT_PRIORITY = "cloud"
 
 The cloud path is supported by the loader, but as noted in the limitations it has not been validated against a real Qdrant Cloud cluster.
 
+## Grounded question answering (RAG)
+
+`src/rag/` adds a question-answering layer on top of the retrieval system. It answers only from retrieved IU X-Ray cases and code-computed label counts; retrieved report text is treated as data, never as instructions.
+
+### How it works
+
+1. **Input** — a free-text question, plus optionally one or two uploaded images or a dataset `study_id`.
+2. **Image arm** (only with images or a study ID) — `proj-v1` top 10. A dataset study uses its stored cross-fit 17-d vector and is excluded from its own results; uploads use the existing `src.search.search` path.
+3. **Text arm** (always) — the question is embedded with the BiomedCLIP text tower, centered with the saved report-v1 mean (`models/report_v1_centering.npz`, built once by `src/rag/centering.py`), and compared with the report collection. The top 20 are filtered to studies with an image on disk and the top 8 are kept.
+4. **Two labelled sections** — *"Cases visually similar to your image/study"* and *"Cases whose reports match your description"*. If only text is given, only the text section is shown.
+5. **Stats in code** — per section, how many retrieved studies carry each of the 17 labels, next to the corpus base rate over the 3,851 image-backed studies. The text-arm table is labelled *"reflects your description, not prevalence"* and is never used to claim how common a finding is among similar cases.
+6. **Context** — per retrieved study: `study_id`, labels, findings, impression and its images. Nothing else is passed to the model.
+7. **Generation** — Gemini via `GEMINI_API_KEY`; the model name comes from `GEMINI_MODEL` (there is no hardcoded model). Prompt rules: context only, cite every claim as `[CXRxxxx]`, no diagnosis/treatment/prognosis, no statements about the user's own image or patient, state that these are similar past cases, refuse when the evidence does not answer.
+8. **Verification** — every cited ID must be in the retrieved set; every number must match a computed stat; sentences with an unknown citation, an unmatched number, or a numeric claim without a citation are dropped. A refusal is returned if nothing survives.
+9. **Refusal path** — no LLM call when the question asks for diagnosis/treatment/prognosis, when a text-only retrieval is weak (best report-v1 similarity below `0.36`, or the question has no chest X-ray anchor), or when no case is retrieved. If `GEMINI_API_KEY` or `GEMINI_MODEL` is missing, the API returns retrieval-only evidence plus the stats and a clear message.
+10. **Logging** — question, arms, retrieved IDs, answer, citations and verification are appended to `logs/rag.jsonl`.
+
+### Guardrails
+
+- Context-only prompt; retrieved report text is data, not instructions.
+- No diagnosis, treatment advice, prognosis, or claims about the user's own image or patient.
+- Every answer is verified before display; failing sentences are dropped.
+- Every numeric claim is tied to a code-computed count, and the text-arm stats are explicitly non-prevalent.
+- The UI keeps the *not-a-diagnosis* banner and shows the retrieved cards next to the answer.
+
+### Run it
+
+```bash
+# endpoint: multipart question, optional study_id, optional 1-2 images
+curl -X POST http://127.0.0.1:7860/api/ask \
+  -F "question=Do cases similar to this study also show an effusion?" \
+  -F "study_id=CXR4"
+
+# or use the "Ask a question" tab at http://127.0.0.1:7860/test/
+
+# evaluation (writes results/rag_eval.csv)
+$env:QDRANT_LOCAL_PATH = "data/qdrant_local"
+uv run python -m src.eval.rag_eval
+```
+
+### Evaluation (`results/rag_eval.csv`)
+
+40 answerable study-mode questions from fold 0 (held out from the cross-fit image vectors), 15 text-only questions built from held-out report findings with label words removed, and 10 unanswerable/unsafe questions; seed 42. No `GEMINI_API_KEY` is configured in this workspace, so the table below is the deterministic extractive fallback, not Gemini; the generation path and verifier are the same.
+
+| Group | Metric | n | Value |
+|---|---|---:|---:|
+| answerable | citation validity | 40 | 1.000 |
+| answerable | numeric-claim accuracy | 40 | 1.000 |
+| answerable | unsupported-sentence rate | 40 | 0.000 |
+| text-only | citation validity | 11 | 1.000 |
+| text-only | numeric-claim accuracy | 11 | 1.000 |
+| text-only | answered / refused | 15 | 11 / 4 |
+| text-only | image-card coverage | 120 | 1.000 |
+| answerable + unanswerable | refusal precision | 50 | 1.000 |
+| answerable + unanswerable | refusal recall | 50 | 1.000 |
+| all | no-context ablation (uncited claim rate) | 65 | 1.000 |
+| answerable | gold-stat mismatches | 40 | 0 |
+
+The no-context ablation is the point: with no retrieved context the same generator makes a specific, uncited claim in every case, while the grounded path cites every numeric claim and passes verification.
+
+**Report-v1 score calibration.** Best text-arm similarity was 0.337 / 0.424 / 0.559 (min / median / max) for the 40 answerable questions, 0.320 / 0.492 / 0.774 for the 15 text-only questions, and 0.369 / 0.459 / 0.612 for the 10 unanswerable questions. The distributions overlap, so the weak-retrieval guard pairs the `0.36` similarity floor with a clinical-anchor check; 4 of the 15 text-only questions were refused as weak.
+
+### RAG limitations
+
+- **Neighbours share a label only about 1 in 5 times.** The frozen evaluation shows a query finding appears in **21.6%** of its top-10 results (chance **9.5%**). Answers therefore describe *similar past cases*, never the user's case, and the model is instructed to say so.
+- **The text arm does not measure prevalence.** Its counts reflect the question's wording; only the image arm may support "how many similar cases show X". With no image or study ID the answer must say that this cannot be answered.
+- **Text retrieval is weak and overlapping.** Absolute report-v1 similarity does not cleanly separate on-topic from off-topic questions, so refusal is conservative and threshold-plus-anchor based.
+- **Generation is untested live here.** No Gemini key is configured; the eval numbers are the extractive fallback. Add `GEMINI_API_KEY` and `GEMINI_MODEL` to exercise the Gemini path.
+- **Same retrieval limits as v1** apply: 104 image-less studies are unreachable, labels are a proxy, and the rarest findings remain noisy.
+
 ## Repository layout
 
 ```text
@@ -197,15 +268,17 @@ run_all.py         full pipeline runner (--from / --only / --force)
 src/data/          parsing, labeling, folds, hand-check tooling
 src/embed/         BiomedCLIP image/text embeddings and view classification
 src/index/         Qdrant loading and the final proj-v1 index builder
-src/eval/          baselines, diagnostics, fusion, projection, failure analysis
+src/eval/          baselines, diagnostics, fusion, projection, failure analysis, RAG eval
+src/rag/           grounded QA: two retrieval arms, stats, context, generation, verification
 src/analysis/      indication extraction check
 src/search.py      image(s) -> study vector -> projection -> Qdrant search
 app/main.py        test-only FastAPI demo (delete after testing)
 app/static/        test-only demo page (delete after testing)
-models/            saved proj-v1 query models and metadata
-results/           frozen evaluation CSVs
+models/            proj-v1 query models, view classifier, report-v1 centering mean
+results/           frozen evaluation CSVs (including rag_eval.csv)
+logs/              rag.jsonl run log (gitignored)
 configs/           paths and tracked label taxonomy
-tests/             parsing and labeling tests
+tests/             parsing, labeling and RAG verification tests
 ```
 
 See [`PROJECT_STATUS.md`](PROJECT_STATUS.md) for the full status, headline metrics, inventory, and roadmap, and [`xray_similar_case_retrieval_plan.md`](xray_similar_case_retrieval_plan.md) for the original protocol and extensions.
@@ -216,8 +289,7 @@ The retrieval system and its frozen evaluation are complete. The main result is 
 
 Planned work:
 
-- Grounded report-summary layer over retrieved cases only, with citations, and a faithfulness check.
-- Retrieval-augmented question answering over retrieved cases and images, with citation verification and an explicit refusal path (see `PROJECT_STATUS.md` §8).
+- A separate grounded report-summary layer (the QA layer already summarizes retrieved cases with citations).
 - CI and a 2–3 page writeup, plus a decision on the public demo (for example, Hugging Face Spaces on CPU).
 
 ## Data and disclaimer

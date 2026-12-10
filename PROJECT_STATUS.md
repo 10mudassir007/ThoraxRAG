@@ -24,8 +24,8 @@ A chest X-ray **similar-case retrieval** system over the IU X-Ray (Open-i) colle
 | 5 | Final projection index (`proj-v1`) and search API | ✅ done | `src/index/build_final_index.py`, `src/search.py`, `models/studies_proj.*` |
 | 6 | Demo UI | 🟡 test-only | `app/main.py`, `app/static/index.html` at `http://127.0.0.1:7860/test/` |
 | 7 | Docs (README, this status doc) | 🟡 partial | `README.md` rewritten; 2–3 page writeup pending |
-| 8 | Grounded report-summary layer | ⬜ not started | plan §7 |
-| 9 | One-command pipeline / CI / public demo | ⬜ not started | plan §10, §12 |
+| 8 | Grounded QA / RAG layer | 🟡 implemented; Gemini path untested | `src/rag/`, `src/eval/rag_eval.py`, `results/rag_eval.csv` |
+| 9 | One-command pipeline / CI / public demo | 🟡 runner done; CI and public demo pending | `run_all.py` |
 
 ---
 
@@ -113,7 +113,7 @@ Every row carries `ci_low` / `ci_high`.
 - Qdrant `data/qdrant_local/`: `images` 7,470 · `indication` 2,112 · `report` 3,955 · `studies_proj` 3,851 (17-d cosine).
 - Folds: 0:792 · 1:768 · 2:794 · 3:805 · 4:796.
 - Models: `models/studies_proj.joblib` + `.json` (proj-v1), `models/view_classifier.joblib`.
-- Tests: `13 passed` (`pytest -q`).
+- Tests: `21 passed` (`pytest -q`).
 
 ---
 
@@ -122,18 +122,19 @@ Every row carries `ci_low` / `ci_high`.
 1. **104 studies are unreachable** (no image on disk) — expected, printed loudly by the builder; the demo dropdown shows 3,851.
 2. **Text/fusion contributes almost nothing** (+0.0006 MAP); the indication field carries little finding information. The oracle is leaky by construction (report text vs report-derived labels) and is a ceiling, not a target.
 3. **Rare findings stay weak**: on the centered arm `tortuous_aorta` MAP is **0.0667**; the projection helps (**0.0792**) but the rarest labels remain noisy (small n, high variance).
-4. **Labels are a proxy**: MeSH + negation-aware text rules. `normal` / `other_abnormal` are fallbacks with no MeSH mapping. Label precision is not formally measured; the README records the informal 51-row spot check.
-5. **Demo is test-only**: no auth, no rate limiting, local-only, demo packages installed into `.venv` only (a later `uv sync` removes them). Not a product surface.
-6. **Repo hygiene:** `pyproject.toml` / `uv.lock` were modified by an interrupted `uv add scikit-learn` (1.9.1 declared, 1.8.0 installed); `uv sync` is still pending. All work is uncommitted.
-7. **No one-command pipeline, no CI, no public demo** (HF Spaces), no figures, no writeup.
+4. **Labels are a proxy**: MeSH + negation-aware text rules. `normal` / `other_abnormal` are fallbacks with no MeSH mapping. Label precision is not measured; no filled human sample is committed.
+5. **Demo is test-only**: no auth, no rate limiting, local-only, demo packages live behind the optional `demo` group (`uv sync --extra demo`; a plain `uv sync` removes them). Not a product surface.
+6. **RAG generation is untested live**: no `GEMINI_API_KEY` / `GEMINI_MODEL` is configured, so the API returns retrieval-only evidence and the eval uses the deterministic extractive fallback. The report-v1 text scores overlap for on-topic and off-topic questions, so refusal is threshold-plus-anchor based.
+7. **No CI, no public demo** (HF Spaces), no figures, no writeup.
 8. **Qdrant Cloud is not validated against a real cluster.** The embedded local store works end to end; cloud-first ordering and fallback were tested with an intentionally unreachable cloud URL, but no `QDRANT_CLOUD_URL` / `QDRANT_CLOUD_API_KEY` is configured in the workspace.
+9. **Environment resolved**: scikit-learn is pinned to 1.8.0 (the version the saved models were trained with), `uv.lock` is regenerated, and `uv sync --extra demo` succeeds; `pytest -q` is 21 passed. Work is committed except for the RAG addition.
 
 ---
 
 ## 7. What's next
 
 ### P0 — finish v1
-1. **Grounded report-summary layer** (plan §7): summarize retrieved cases only, cite study IDs, measure faithfulness — or drop it if it cannot be grounded. This is the foundation for the RAG extension in §8.
+1. **Grounded QA layer** (plan §7/§8): implemented in `src/rag/` with two retrieval arms, code-computed stats, citation/numeric verification, refusal and logging. The Gemini path needs `GEMINI_API_KEY` / `GEMINI_MODEL`; without them the API returns retrieval-only evidence. `results/rag_eval.csv` records the deterministic-fallback evaluation and the no-context ablation.
 2. **One-command pipeline** (`make data` / `make embed` / `make eval` or a single runner script) and a CI job running `pytest`.
 3. **README writeup**: per-finding tables, the proxy-evaluation limitation, the not-a-medical-device disclaimer, and the 104-study exclusion.
 4. **Decide the demo's fate**: keep the test-only FastAPI app for manual checks, or build the real demo (plan day 6–7: Gradio/HF Spaces on CPU) on top of `src/search.py`.
@@ -168,37 +169,37 @@ Every extension in the source plan is accounted for below.
 
 ---
 
-## 8. Planned extension — retrieval-augmented question answering (RAG)
+## 8. Extension — retrieval-augmented question answering (RAG)
 
-**What it adds.** Today the system answers *"show me cases similar to this image"*. The planned v1.1 extension makes it behave like a proper RAG system: the user asks a free-text question (optionally with one or two images, or about a picked study), the system retrieves the relevant cases **and images**, and answers from that retrieved evidence with citations. Similarity search becomes the retriever; generation is grounded in what was retrieved.
-
-This is the natural successor to the grounded report-summary layer (plan §7): the summary layer summarizes retrieved reports, the RAG layer lets the user ask questions about them.
+**What it adds.** Today the system answers *"show me cases similar to this image"*. The RAG layer makes it behave like a grounded QA system: the user asks a free-text question (optionally with one or two images, or about a picked study), the system retrieves relevant cases **and images**, and answers from that evidence with citations. Similarity search is the retriever; generation is grounded in what was retrieved.
 
 ### Flow
 
 1. **Question + optional image(s) / study ID** — e.g. "What did similar cases with low lung volumes show?" or "Do cases like this usually also have an effusion?"
-2. **Retrieve** — the existing `proj-v1` search returns the top-k studies from the image arm; optionally a text retrieval over `findings` / `impression` for question-specific evidence, rank-fused with the image arm. Retrieved images stay attached to their studies.
-3. **Build grounded context** — for each retrieved study: `study_id`, labels, findings, impression, and its frontal/lateral image references. Nothing outside this context may be used.
-4. **Answer** — an LLM (Gemini via `GEMINI_API_KEY`, already reserved in `.env`) writes a short answer with inline citations `[CXR1234]` and links to the cited case cards.
-5. **Verify** — every citation must resolve to a retrieved study; unsupported claims are dropped; the answer refuses when the retrieved evidence does not cover the question.
+2. **Image arm** (only with images or a study ID) — `proj-v1` top 10; a dataset study uses its stored cross-fit vector and is excluded from its own results. Section: *"Cases visually similar to your image/study"*.
+3. **Text arm** (always) — question embedded with the BiomedCLIP text tower, centered with the saved report-v1 mean, report collection top 20 filtered to image-backed studies, top 8 kept. Section: *"Cases whose reports match your description"*. There is no rank fusion; the two sections are shown and counted separately.
+4. **Stats in code** — per section label counts plus corpus base rates. Image-arm counts are evidence about similar cases; text-arm counts are labelled *"reflects your description, not prevalence"* and may not support prevalence claims.
+5. **Grounded context** — per retrieved study: `study_id`, labels, findings, impression and image references. Nothing else is used.
+6. **Answer** — Gemini via `GEMINI_API_KEY`; model from `GEMINI_MODEL`. Rules: context only, cite every claim `[CXRxxxx]`, no diagnosis/treatment/prognosis, results are similar past cases.
+7. **Verify** — every citation resolves to a retrieved study; every number matches a computed stat; numeric claims without a citation and sentences with unmatched numbers are dropped.
+8. **Refusal** — no LLM call for diagnosis/treatment/prognosis, for weak text-only retrieval (`0.36` similarity floor plus a chest X-ray anchor), or when no case is retrieved. Missing key returns retrieval-only evidence.
 
 ### Guardrails
 
-- Context-only prompt; retrieved report text is **data, not instructions** (prompt-injection safe).
-- No diagnosis, no treatment advice, no probabilities presented as findings about the user's image.
-- Every answer displays the source reports and images, so a clinician can verify instead of trust (plan §14).
-- Explicit refusal path when retrieval is weak (low scores, no label overlap, or no retrieved report covers the question).
+- Context-only prompt; retrieved report text is **data, not instructions**.
+- No diagnosis, treatment advice, prognosis, or claims about the user's own image.
+- Every answer shows its source reports and images, and failing sentences are dropped.
+- Text-arm counts never support "how common is X among similar cases".
 
 ### Evaluation
 
-- 30–50 hand-written question/answer pairs over held-out studies.
-- Score **citation precision/recall**, **unsupported-claim rate**, and answer usefulness.
-- Ablate with and without retrieved context to show the retrieval is what carries the answer.
-- Log question → retrieved IDs → answer for review; never ship an answer without its citations.
+- 40 answerable study-mode questions from fold 0 (held out from the cross-fit vectors), 15 text-only questions built from held-out report findings, 10 unanswerable/unsafe questions; seed 42.
+- Metrics: citation validity, numeric-claim accuracy, refusal precision/recall, unsupported-sentence rate, text-only image-card coverage, and a no-context ablation.
+- `results/rag_eval.csv` records the table; `logs/rag.jsonl` records each question, retrieved IDs, answer and verification.
 
 ### Status
 
-⬜ Not started. Depends on the grounded summary layer (P0 #1) and an LLM API key. This is a **v1.1 product extension**, not part of the frozen retrieval evaluation in §3.
+🟡 Implemented 2026-12-10 in `src/rag/` and `src/eval/rag_eval.py`, with `POST /api/ask`, the "Ask a question" UI tab, and `results/rag_eval.csv`. The evaluation ran with the deterministic extractive fallback because no `GEMINI_API_KEY` is configured; the Gemini generation path is implemented but has not been exercised live. Depends on an LLM API key for grounded prose; the retrieval, stats, verification, refusal and logging paths are exercised.
 
 ---
 
@@ -206,7 +207,7 @@ This is the natural successor to the grounded report-summary layer (plan §7): t
 
 ```bash
 # tests
-$env:PYTHONPATH='.'; uv run pytest -q            # 13 passed
+$env:PYTHONPATH='.'; uv run pytest -q            # 21 passed
 
 # evaluation (each writes results/<name>.csv)
 python -m src.eval.run_baselines
@@ -222,11 +223,17 @@ python -m src.index.build_final_index
 # search from the command line
 python -m src.search --image data/NLMCXR_png/CXR1_1_IM-0001-3001.png --k 5
 
+# report-v1 centering mean (built once, then loaded by the RAG text arm)
+python -m src.rag.centering
+
+# grounded QA evaluation (writes results/rag_eval.csv)
+python -m src.eval.rag_eval
+
 # test-only demo
-uv pip install "fastapi>=0.115" "uvicorn>=0.30" "python-multipart>=0.0.9"
+uv sync --extra demo
 $env:QDRANT_LOCAL_PATH = "data/qdrant_local"
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 7860
-# → http://127.0.0.1:7860/test/
+# → http://127.0.0.1:7860/test/  (POST /api/ask for grounded QA)
 ```
 
 ---

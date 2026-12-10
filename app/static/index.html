@@ -176,6 +176,34 @@
   footer .footer-stat .muted{color:#475467}
   footer .test-note{flex-basis:100%;color:#8a5a12;background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:8px;padding:7px 10px}
 
+  textarea{
+    font:inherit;font-size:14px;color:var(--ink);background:#fff;border:1px solid #cfd6e0;
+    border-radius:9px;padding:9px 11px;min-height:64px;outline:none;resize:vertical;width:100%;
+  }
+  textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(29,91,214,.14)}
+
+  .answer-box{
+    border:1px solid #b9d6c2;background:#f2fbf5;border-radius:12px;padding:14px 16px;
+    margin:8px 0 6px;font-size:14.5px;line-height:1.65;
+  }
+  .answer-box .lead{display:block;font-size:11.5px;font-weight:800;letter-spacing:.07em;
+    text-transform:uppercase;color:#116329;margin-bottom:5px}
+  .answer-box a.cite{font-weight:800;color:#116329;background:#e7f7ed;border:1px solid #8fd3aa;
+    border-radius:6px;padding:0 4px;text-decoration:none;font-size:12.5px}
+  .answer-box a.cite:hover{text-decoration:underline}
+  .refusal-box{
+    border:1px solid var(--warn-line);background:var(--warn-bg);color:var(--warn-ink);
+    border-radius:12px;padding:14px 16px;margin:8px 0 6px;font-size:14px;line-height:1.6;
+  }
+  .refusal-box strong{display:block;margin-bottom:4px}
+  .section-note{font-size:12.5px;color:var(--muted);margin:2px 0 10px}
+  .stat-table{width:100%;border-collapse:collapse;font-size:13px;margin:6px 0 16px}
+  .stat-table caption{caption-side:top;text-align:left;font-size:12px;color:var(--muted);padding-bottom:6px}
+  .stat-table th,.stat-table td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+  .stat-table th{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  .stat-table td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .stat-table tr:last-child td{border-bottom:none}
+
   @media (max-width:640px){
     .wrap{padding:18px 14px 30px}
     .banner{padding:10px 14px;font-size:12.8px}
@@ -206,6 +234,7 @@
     <div class="tabs" role="tablist" aria-label="Input mode">
       <button class="tab active" role="tab" aria-selected="true" data-mode="study">Dataset study</button>
       <button class="tab" role="tab" aria-selected="false" data-mode="upload">Upload images</button>
+      <button class="tab" role="tab" aria-selected="false" data-mode="ask">Ask a question</button>
     </div>
 
     <div id="mode-study">
@@ -251,11 +280,38 @@
       </div>
       <p class="hint">One or two chest X-rays (frontal and/or lateral). The upload is embedded and searched; no labels or probabilities are predicted for it.</p>
     </div>
+
+    <div id="mode-ask" class="hidden">
+      <div class="row">
+        <div class="field grow" style="flex:1 1 100%">
+          <label for="askQuestion">Question</label>
+          <textarea id="askQuestion" placeholder="e.g. Do cases similar to this study also show a pleural effusion?" spellcheck="true"></textarea>
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="field grow">
+          <label for="askStudy">Optional dataset study</label>
+          <input id="askStudy" type="text" list="askStudyList" placeholder="e.g. CXR1320" autocomplete="off" spellcheck="false">
+          <datalist id="askStudyList"></datalist>
+        </div>
+        <div class="field">
+          <label for="askFrontalInput">Frontal image (optional)</label>
+          <input id="askFrontalInput" type="file" accept="image/png,image/jpeg,image/bmp,image/tiff">
+        </div>
+        <div class="field">
+          <label for="askLateralInput">Lateral image (optional)</label>
+          <input id="askLateralInput" type="file" accept="image/png,image/jpeg,image/bmp,image/tiff">
+        </div>
+        <button id="askBtn" class="primary" type="button">Ask</button>
+      </div>
+      <p class="hint">The answer is generated only from retrieved cases and computed label counts. With no image or study ID only the report-text section is used. It never diagnoses and never speaks about your own image.</p>
+    </div>
   </section>
 
   <div id="status" class="status hidden" role="status" aria-live="polite"></div>
   <section id="queryPanel" class="panel hidden" aria-label="Query study"></section>
   <section id="results" aria-live="polite"></section>
+  <section id="askResults" aria-live="polite"></section>
 </main>
 
 <footer id="footer">Loading index info…</footer>
@@ -360,7 +416,7 @@
       <span><strong>dim:</strong> ${esc(h.dim)} · ${esc(h.distance)}</span>
       <span><strong>studies in dropdown:</strong> ${Number(h.studies_in_dropdown).toLocaleString()} (${Number(h.studies_without_images).toLocaleString()} without images, excluded)</span>
       ${shareLine}
-      <span class="test-note">Test-only API: every route lives under <code>/test/</code>. Nothing here is production-hardened; remove <code>app/main.py</code> and <code>app/static/index.html</code> when testing is over.</span>`;
+      <span class="test-note">Test-only API: retrieval routes live under <code>/test/</code>; grounded QA is <code>POST /api/ask</code>. Nothing here is production-hardened; remove <code>app/main.py</code> and <code>app/static/index.html</code> when testing is over.</span>`;
   }
 
   function optionText(study) {
@@ -467,6 +523,90 @@
     </article>`;
   }
 
+  function ragCard(result, index) {
+    const media = result.images && result.images.length
+      ? result.images.map(thumb).join("")
+      : '<div class="thumb empty">no image</div>';
+    return `<article class="card" id="rag-case-${esc(result.study_id)}">
+      <div class="card-media">${media}</div>
+      <div class="card-body">
+        <div class="card-head">
+          <span class="rank">#${index + 1}</span>
+          <span class="sid mono">${esc(result.study_id)}</span>
+          <span class="score" title="Cosine similarity in model space; not a probability.">similarity ${fmtScore(result.score)}</span>
+        </div>
+        <p class="score-note">Similarity in model space, not a probability.</p>
+        <div class="chips">${chips(result.labels)}</div>
+        ${reportBlock(result.findings, result.impression)}
+      </div>
+    </article>`;
+  }
+
+  function citationLinks(text) {
+    return esc(text).replace(/\[(CXR\d+)\]/g,
+      (match, id) => `<a class="cite" href="#rag-case-${id}">[${id}]</a>`);
+  }
+
+  function renderStats(section) {
+    const stats = section.stats || {};
+    const rows = stats.labels || [];
+    const caption = section.section === "image"
+      ? `Computed over ${stats.n_cases} visually similar cases; base rate over the image-backed corpus.`
+      : `Computed over ${stats.n_cases} report-matched cases; counts reflect your description, not prevalence.`;
+    if (!rows.length) {
+      return `<p class="section-note">${esc(caption)} No tracked labels appear in this section.</p>`;
+    }
+    const body = rows.map((row) => `<tr>
+      <td>${esc(prettyLabel(row.label))}</td>
+      <td class="num">${row.count} / ${stats.n_cases}</td>
+      <td class="num">${fmtPct(row.fraction)}</td>
+      <td class="num">${fmtPct(row.base_rate)}</td>
+    </tr>`).join("");
+    return `<table class="stat-table">
+      <caption>${esc(caption)}</caption>
+      <thead><tr><th>Label</th><th>Retrieved</th><th>Retrieved %</th><th>Corpus base rate</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>`;
+  }
+
+  function renderAskSection(section) {
+    const note = section.section === "image"
+      ? "Counts here are evidence about visually similar past cases."
+      : "These cases were matched by report text. Counts reflect your description, not prevalence, and are not used to claim how common a finding is.";
+    return `<section class="panel" aria-label="${esc(section.section)} retrieved section">
+      <div class="panel-head">
+        <h2>${esc(section.title)}</h2>
+        <span class="pill">${section.section === "image" ? "image arm" : "text arm"}</span>
+      </div>
+      <p class="section-note">${note}</p>
+      ${renderStats(section)}
+      <div class="cards">${section.cases.map(ragCard).join("")}</div>
+    </section>`;
+  }
+
+  function renderAsk(payload) {
+    const container = $("askResults");
+    let html = "";
+    if (payload.status === "refused") {
+      const reason = payload.refusal_reason
+        ? ` <span class="mono">(${esc(payload.refusal_reason)})</span>` : "";
+      html += `<div class="refusal-box"><strong>Cannot answer this question</strong>${esc(payload.message)}${reason}</div>`;
+    } else if (payload.status === "retrieval_only") {
+      html += `<div class="refusal-box"><strong>Retrieval only</strong>${esc(payload.message)}</div>`;
+    } else if (payload.answer) {
+      const gen = payload.generator === "gemini"
+        ? "Generated from the retrieved evidence; verified before display."
+        : "Extractive answer from computed stats; verified before display.";
+      html += `<div class="answer-box"><span class="lead">Grounded answer</span>${citationLinks(payload.answer)}<p class="section-note" style="margin:8px 0 0">${esc(gen)}</p></div>`;
+    }
+
+    if (payload.sections && payload.sections.length) {
+      html += '<h2 class="section-title">Retrieved evidence</h2>';
+      html += payload.sections.map(renderAskSection).join("");
+    }
+    container.innerHTML = html || '<p class="muted">No evidence returned.</p>';
+  }
+
   function renderResults(payload) {
     const results = payload.results || [];
     const container = $("results");
@@ -547,6 +687,36 @@
     }
   }
 
+  async function runAsk() {
+    const question = $("askQuestion").value.trim();
+    if (!question) {
+      setStatus("Type a question first.", "error");
+      return;
+    }
+    const files = [$("askFrontalInput").files[0], $("askLateralInput").files[0]].filter(Boolean);
+    const study = $("askStudy").value.trim();
+    const form = new FormData();
+    form.append("question", question);
+    if (study) form.append("study_id", study);
+    for (const file of files) form.append("files", file);
+
+    const button = $("askBtn");
+    button.disabled = true;
+    setStatus(files.length || study
+      ? "Retrieving cases and building a grounded answer…"
+      : "Searching reports and building a grounded answer…");
+    $("askResults").innerHTML = "";
+    try {
+      const payload = await api("/api/ask", { method: "POST", body: form });
+      renderAsk(payload);
+      setStatus("");
+    } catch (error) {
+      setStatus(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function bind() {
     syncBannerSpace();
     window.addEventListener("resize", syncBannerSpace);
@@ -561,8 +731,10 @@
         });
         $("mode-study").classList.toggle("hidden", mode !== "study");
         $("mode-upload").classList.toggle("hidden", mode !== "upload");
+        $("mode-ask").classList.toggle("hidden", mode !== "ask");
         $("queryPanel").classList.add("hidden");
         $("results").innerHTML = "";
+        $("askResults").innerHTML = "";
         setStatus("");
       });
     });
@@ -574,6 +746,13 @@
     });
     $("studyBtn").addEventListener("click", runStudySearch);
     $("uploadBtn").addEventListener("click", runUploadSearch);
+    $("askBtn").addEventListener("click", runAsk);
+    $("askQuestion").addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        runAsk();
+      }
+    });
 
     for (const [inputId, previewId] of [["frontalInput", "frontalPreview"], ["lateralInput", "lateralPreview"]]) {
       $(inputId).addEventListener("change", () => {
@@ -603,6 +782,8 @@
       renderFooter();
       fillStudySelect("");
       renderExamples();
+      $("askStudyList").innerHTML = state.studies.slice(0, 500)
+        .map((study) => `<option value="${esc(study.study_id)}"></option>`).join("");
       setStatus("");
     } catch (error) {
       setStatus(`Could not reach the test API: ${error.message}`, "error");
