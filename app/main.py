@@ -61,8 +61,9 @@ from starlette.concurrency import run_in_threadpool
 import src.search as search_mod
 from src.data.labeler import label_dataframe
 from src.rag import config as rag_config
-from src.rag.generate import gemini_available
+from src.rag.generate import llm_status
 from src.rag.pipeline import ask as rag_ask
+from src.rag.rerank import rerank_status
 
 logger = logging.getLogger("thoraxrag.test_api")
 
@@ -470,9 +471,10 @@ def health() -> dict[str, object]:
         "label_share": get_label_share_stats(),
         "rag": {
             "enabled": True,
-            "gemini_configured": gemini_available(),
-            "gemini_model": rag_config.GEMINI_MODEL or None,
+            "llm": llm_status(),
+            "rerank": rerank_status(),
             "weak_text_threshold": rag_config.WEAK_TEXT_THRESHOLD,
+            "confidence_mode": rag_config.RAG_CONFIDENCE_MODE,
             "endpoint": "/api/ask",
         },
     }

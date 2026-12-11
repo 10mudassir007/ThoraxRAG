@@ -33,6 +33,22 @@ IMAGE_TOP_K = 10
 TEXT_CANDIDATES = 20
 TEXT_TOP_K = 8
 
+# Reranking.  "auto" uses Cohere when COHERE_API_KEY is set, otherwise a local
+# sentence-transformers cross-encoder.  The candidate pool is reranked before
+# the final top-k is kept.
+_rerank_provider = os.getenv("RERANK_PROVIDER", "auto").strip().lower()
+RERANK_PROVIDER = (
+    _rerank_provider
+    if _rerank_provider in {"auto", "cohere", "local", "off"}
+    else "auto"
+)
+RERANK_CANDIDATES = max(10, int(os.getenv("RERANK_CANDIDATES", "160")))
+RERANK_MODEL = os.getenv(
+    "RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+).strip()
+COHERE_API_KEY = os.getenv("COHERE_API_KEY", "").strip()
+COHERE_RERANK_MODEL = os.getenv("COHERE_RERANK_MODEL", "rerank-v3.5").strip()
+
 # Refuse a text-only question when the best report-v1 similarity is weak.
 #
 # Measured report-v1 top-1 similarities (centered, image-backed corpus):
@@ -56,11 +72,41 @@ CLINICAL_ANCHOR_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Gemini configuration.  There is intentionally no default model name: the
-# model must come from ``GEMINI_MODEL``.  Without both variables the pipeline
-# returns retrieval-only evidence instead of calling an LLM.
+# LLM configuration.  Gemini is the primary provider; Groq is the fallback.
+# There is intentionally no default model name: each model must come from its
+# env variable.  Without a provider's key+model the pipeline skips it, and if
+# neither provider is configured it returns retrieval-only evidence.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "").strip()
+
+# Groq reasoning models can spend a lot of tokens "thinking".  Cap the total
+# completion (reasoning + visible output) and ask for low reasoning effort.
+# ``reasoning_format=hidden`` keeps any reasoning out of the answer text.
+_ALLOWED_REASONING_EFFORT = {"none", "default", "low", "medium", "high"}
+_ALLOWED_REASONING_FORMAT = {"hidden", "raw", "parsed"}
+_effort = os.getenv("GROQ_REASONING_EFFORT", "low").strip().lower()
+_format = os.getenv("GROQ_REASONING_FORMAT", "hidden").strip().lower()
+GROQ_MAX_COMPLETION_TOKENS = max(
+    64, int(os.getenv("GROQ_MAX_COMPLETION_TOKENS", "768"))
+)
+GROQ_REASONING_EFFORT = (
+    _effort if _effort in _ALLOWED_REASONING_EFFORT else "low"
+)
+GROQ_REASONING_FORMAT = (
+    _format if _format in _ALLOWED_REASONING_FORMAT else "hidden"
+)
+
+# Per-answer confidence scoring.  "ragas" uses RAGAS faithfulness + answer
+# relevancy (needs a provider); "heuristic" uses only verification/retrieval
+# signals; "off" disables the confidence field.
+_confidence_mode = os.getenv("RAG_CONFIDENCE_MODE", "ragas").strip().lower()
+RAG_CONFIDENCE_MODE = (
+    _confidence_mode
+    if _confidence_mode in {"ragas", "heuristic", "off"}
+    else "ragas"
+)
 
 # A question that asks for diagnosis, treatment, prognosis or advice about a
 # patient is refused before any retrieval or LLM call.

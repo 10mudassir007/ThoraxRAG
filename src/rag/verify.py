@@ -13,8 +13,62 @@ from src.rag.config import SIMILAR_CASE_RE
 from src.rag.corpus import RagCorpus
 from src.rag.stats import NumberLedger
 
-CITATION_RE = re.compile(r"\[(CXR\d+)\]")
+CITATION_RE = re.compile(r"\[((?:CXR\d+)(?:\s*[,;]\s*CXR\d+)*)\]")
+CITATION_ID_RE = re.compile(r"CXR\d+")
+BARE_ID_RE = re.compile(r"\bCXR\d+\b")
 NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# Placeholders some models write for aggregate stats instead of case IDs.
+PLACEHOLDER_RE = re.compile(
+    r"\[(?:computed|label|stats?|evidence|source)[^\]]*\]", re.IGNORECASE
+)
+# A sentence with numbers is a stats claim only when it explicitly talks about
+# the code-computed stats; those numbers are supported by the ledger itself, so
+# they do not need a case citation.
+STATS_CLAIM_RE = re.compile(
+    r"\b(computed|stats?|base rate|corpus)\b", re.IGNORECASE
+)
+# A sentence about the text/report section is not a claim about visually
+# similar cases, so its numbers may use the text ledger.
+TEXT_SECTION_RE = re.compile(
+    r"\b(text[- ]?(?:matched|similar|arm|section)|"
+    r"report[- ]?(?:matched|similar|arm|section)|description|reports?)\b",
+    re.IGNORECASE,
+)
+TEXT_ONLY_CASE_RE = re.compile(
+    r"\b(retrieved cases|these cases|the cases)\b", re.IGNORECASE
+)
+TEXT_STATS_CASE_RE = re.compile(
+    r"\b(?:text|report)[- ]?(?:matched|similar) cases?\b", re.IGNORECASE
+)
+IMAGE_CLAIM_RE = re.compile(r"\bsimilar cases?\b|\bneighbou?rs\b", re.IGNORECASE)
+
+
+def _citation_ids(sentence: str) -> list[str]:
+    """All unique CXR IDs, from bracketed groups or bare mentions."""
+    grouped = [
+        study_id
+        for group in CITATION_RE.findall(sentence)
+        for study_id in CITATION_ID_RE.findall(group)
+    ]
+    return list(dict.fromkeys(grouped + BARE_ID_RE.findall(sentence)))
+
+
+def strip_citations(text: str) -> str:
+    """Remove bracketed and bare CXR IDs so their digits are not counted."""
+    return BARE_ID_RE.sub(" ", CITATION_RE.sub(" ", text))
+
+
+def _normalise_citations(sentence: str) -> str:
+    """Give every CXR ID its own bracket so the UI can link each one."""
+    text = CITATION_RE.sub(
+        lambda match: "".join(
+            f"[{study_id}]" for study_id in CITATION_ID_RE.findall(match.group(1))
+        ),
+        sentence,
+    )
+    return re.sub(
+        r"(?<!\[)\bCXR\d+\b(?!\])", lambda match: f"[{match.group(0)}]", text
+    )
 
 
 @dataclass
@@ -86,17 +140,32 @@ def verify_answer(
     kept: list[str] = []
 
     for sentence in _sentences(answer):
+        sentence = PLACEHOLDER_RE.sub("", sentence).strip()
         result.total_sentences += 1
-        cited = CITATION_RE.findall(sentence)
+        cited = _citation_ids(sentence)
         invalid = [study_id for study_id in cited if study_id not in allowed_ids]
         result.total_citations += len(cited)
         result.valid_citations += len(cited) - len(invalid)
 
-        without_citations = CITATION_RE.sub("", sentence)
+        without_citations = strip_citations(sentence)
         numbers = _numbers(without_citations)
         result.numeric_claims += len(numbers)
+        stats_claim = bool(numbers) and (
+            bool(STATS_CLAIM_RE.search(sentence))
+            or (
+                not has_image_arm
+                and bool(
+                    TEXT_ONLY_CASE_RE.search(sentence)
+                    or TEXT_STATS_CASE_RE.search(sentence)
+                )
+            )
+        )
         bad_numbers = []
-        claims_similar = bool(SIMILAR_CASE_RE.search(sentence))
+        claims_similar = bool(SIMILAR_CASE_RE.search(sentence)) and not bool(
+            TEXT_SECTION_RE.search(sentence)
+        )
+        if not has_image_arm and not IMAGE_CLAIM_RE.search(sentence):
+            claims_similar = False
         for number in numbers:
             if claims_similar:
                 ok = has_image_arm and image_ledger.allows(number)
@@ -111,7 +180,7 @@ def verify_answer(
             else:
                 bad_numbers.append(number)
 
-        if not cited and numbers:
+        if not cited and numbers and not stats_claim:
             result.uncited_claims.append(sentence)
 
         reasons = []
@@ -122,7 +191,7 @@ def verify_answer(
                 "number(s) not in computed stats: "
                 + ", ".join(f"{value:g}" for value in bad_numbers)
             )
-        if numbers and not cited:
+        if numbers and not cited and not stats_claim:
             reasons.append("numeric claim without a citation")
         if claims_similar and not has_image_arm and numbers:
             reasons.append("similar-case claim without an image arm")
@@ -131,10 +200,10 @@ def verify_answer(
             result.dropped_sentences.append(sentence)
             result.issues.extend(f"{sentence!r}: {reason}" for reason in reasons)
         else:
-            kept.append(sentence)
+            kept.append(_normalise_citations(sentence))
 
     result.answer = " ".join(kept).strip()
-    result.citations = sorted(set(CITATION_RE.findall(answer)))
+    result.citations = sorted(set(_citation_ids(answer)))
     if not result.answer:
         result.status = "insufficient_evidence"
     return result

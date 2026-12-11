@@ -11,6 +11,8 @@ dependencies = [
     "pyarrow>=17.0",
     "qdrant-client>=1.18",
     "scikit-learn==1.8.0",
+    "sentence-transformers>=3.0",
+    "cohere>=5.0",
     "torch>=2.2",
     "tqdm>=4.66",
     "transformers>=4.40",
@@ -22,6 +24,15 @@ demo = [
     "uvicorn>=0.30",
     "python-multipart>=0.0.9",
     "google-genai>=1.0",
+    "groq>=0.9",
+    "python-dotenv>=1.0",
+]
+ragas = [
+    "ragas>=0.2",
+    "langchain-groq>=0.2",
+    "langchain-google-genai>=2.0",
+    "google-genai>=1.0",
+    "groq>=0.9",
     "python-dotenv>=1.0",
 ]
 

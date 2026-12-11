@@ -8,8 +8,14 @@ Image arm (only with images or a study ID)
 
 Text arm (always)
     The question is embedded with the BiomedCLIP text tower, centered with the
-    saved report-v1 mean, and compared with the report collection.  The top 20
-    are filtered to studies that have an image on disk and the top 8 are kept.
+    saved report-v1 mean, and compared with the report collection.  The top
+    candidates are filtered to studies that have an image on disk.
+
+Reranking (both arms)
+    The candidate pool (``RERANK_CANDIDATES``) is reordered by a cross-encoder
+    before the final top-k is kept.  Cohere Rerank is used when
+    ``COHERE_API_KEY`` is set; otherwise a local sentence-transformers
+    cross-encoder runs.  See ``src.rag.rerank``.
 """
 
 from __future__ import annotations
@@ -24,8 +30,51 @@ from src.index.load_qdrant import point_id
 from src.rag import config
 from src.rag.centering import load_report_centering
 from src.rag.corpus import RagCorpus, get_corpus
+from src.rag.rerank import rerank
 
 REPORT_COLLECTION = "report"
+
+
+def _report_text(case: dict, include_labels: bool = True) -> str:
+    """Candidate text for the cross-encoder.
+
+    The image arm keeps labels because the question usually names a finding.
+    The text arm drops them so the score reflects the report wording only.
+    """
+    findings = " ".join(str(case.get("findings", "")).split())
+    impression = " ".join(str(case.get("impression", "")).split())
+    body = f"FINDINGS: {findings}\nIMPRESSION: {impression}"
+    if not include_labels:
+        return body
+    labels = ", ".join(case.get("labels") or []) or "(none)"
+    return f"labels: {labels}\n{body}"
+
+
+def _apply_rerank(
+    cases: list[dict],
+    query_text: str | None,
+    k: int,
+    *,
+    include_labels: bool = True,
+) -> list[dict]:
+    """Reorder candidates with the reranker, or keep the original order."""
+    if not cases:
+        return []
+    ranked = (
+        rerank(
+            query_text,
+            [_report_text(case, include_labels) for case in cases],
+            k,
+        )
+        if query_text
+        else None
+    )
+    if ranked is None:
+        return cases[:k]
+    return [
+        {**cases[index], "rerank_score": round(score, 6)}
+        for index, score in ranked
+    ]
 
 
 def _normalize(matrix: np.ndarray) -> np.ndarray:
@@ -121,12 +170,14 @@ def image_search(
     *,
     study_id: str | None = None,
     image_paths: list[Path] | None = None,
+    question: str | None = None,
     k: int = config.IMAGE_TOP_K,
 ) -> list[dict]:
-    """Run the proj-v1 image arm for a study ID or uploaded image paths."""
+    """Run the proj-v1 image arm, then rerank its candidates."""
     if not study_id and not image_paths:
         raise ValueError("image_search needs a study_id or image_paths")
 
+    candidate_k = max(k, config.RERANK_CANDIDATES)
     if study_id:
         study_id = study_id.strip().upper()
         client = search_mod.get_client()
@@ -151,7 +202,7 @@ def image_search(
                     )
                 ]
             ),
-            limit=k,
+            limit=candidate_k,
             with_payload=True,
             with_vectors=False,
         )
@@ -169,7 +220,7 @@ def image_search(
                 }
             )
     else:
-        raw = search_mod.search(image_paths, k=k)
+        raw = search_mod.search(image_paths, k=candidate_k)
 
     corpus = get_corpus()
     cases = []
@@ -179,7 +230,13 @@ def image_search(
         case = _enrich(case, corpus)
         if case["images"]:
             cases.append(case)
-    return cases
+
+    query_text = question.strip() if question and question.strip() else None
+    if query_text is None and study_id:
+        study_meta = corpus.studies.get(study_id)
+        if study_meta is not None:
+            query_text = f"{study_meta.findings} {study_meta.impression}".strip()
+    return _apply_rerank(cases, query_text, k)
 
 
 @lru_cache(maxsize=128)
@@ -197,13 +254,14 @@ def text_search(
     top_candidates: int = config.TEXT_CANDIDATES,
     keep: int = config.TEXT_TOP_K,
 ) -> list[dict]:
-    """Run the report-v1 text arm and keep image-backed studies."""
+    """Run the report-v1 text arm, filter to image-backed studies, then rerank."""
     question = question.strip()
     if not question:
         return []
     ids, centered = _report_corpus()
     scores = centered @ _question_vector(question)
-    order = np.argsort(-scores, kind="stable")[:top_candidates]
+    candidate_k = max(top_candidates, config.RERANK_CANDIDATES)
+    order = np.argsort(-scores, kind="stable")[:candidate_k]
 
     corpus = get_corpus()
     cases: list[dict] = []
@@ -220,9 +278,7 @@ def text_search(
         if not case["images"]:
             continue
         cases.append(case)
-        if len(cases) >= keep:
-            break
-    return cases
+    return _apply_rerank(cases, question, keep, include_labels=False)
 
 
 def best_text_score(cases: list[dict]) -> float | None:

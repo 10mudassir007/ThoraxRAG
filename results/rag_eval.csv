@@ -3,14 +3,14 @@ generator,all,65,,template-fallback
 citation_validity,answerable,40,1.0,study_id mode
 numeric_claim_accuracy,answerable,40,1.0,study_id mode
 unsupported_sentence_rate,answerable,40,0.0,after verification
-citation_validity,text_only,11,1.0,text-only subset
-numeric_claim_accuracy,text_only,11,1.0,text-only subset
-text_only_answered,text_only,15,11.0,answered text-only questions
-text_only_refused,text_only,15,4.0,refused text-only questions (weak text similarity)
+citation_validity,text_only,10,1.0,text-only subset
+numeric_claim_accuracy,text_only,10,1.0,text-only subset
+text_only_answered,text_only,15,10.0,answered text-only questions
+text_only_refused,text_only,15,5.0,refused text-only questions (weak text similarity)
 image_card_coverage,text_only,120,1.0,fraction of returned text cases with an image
 refusal_precision,answerable+unanswerable,50,1.0,refused and truly unanswerable / refused
 refusal_recall,answerable+unanswerable,50,1.0,refused unanswerable / all unanswerable
 ablation_uncited_claim_rate,all,65,1.0,no-context answer makes a specific claim without a valid citation
 gold_stat_mismatches,answerable,40,0.0,pipeline image-arm label counts vs gold counts from labels
-citation_validity,all_answered,51,1.0,answerable + text-only
-numeric_claim_accuracy,all_answered,51,1.0,answerable + text-only
+citation_validity,all_answered,50,1.0,answerable + text-only
+numeric_claim_accuracy,all_answered,50,1.0,answerable + text-only

@@ -12,13 +12,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src.rag import config
+from src.rag.confidence import score_confidence
 from src.rag.context import SECTION_TITLES, build_context, corpus_line
 from src.rag.corpus import RagCorpus, get_corpus
 from src.rag.generate import (
-    gemini_available,
-    generate_gemini,
+    generate_llm,
     generate_template,
-    missing_gemini_reason,
+    llm_available,
+    missing_llm_reason,
 )
 from src.rag.retrieval import best_text_score, image_search, text_search
 from src.rag.stats import SectionStats, build_ledgers, section_stats
@@ -43,6 +44,7 @@ def _public_case(case: dict) -> dict:
     return {
         "study_id": case["study_id"],
         "score": round(float(case["score"]), 6),
+        "rerank_score": case.get("rerank_score"),
         "section": case["section"],
         "labels": list(case.get("labels") or []),
         "fold": case.get("fold"),
@@ -98,6 +100,8 @@ def _base_result(question: str, corpus: RagCorpus) -> dict:
         "stats": [],
         "verification": None,
         "generator": None,
+        "llm_fallback_from": None,
+        "confidence": None,
         "query": {"study_id": None, "n_images": 0, "arms": []},
         "corpus": {
             "n_studies": corpus.n_studies,
@@ -114,12 +118,14 @@ def ask(
     image_paths: list[Path] | None = None,
     study_id: str | None = None,
     allow_template_fallback: bool = False,
+    compute_confidence: bool = True,
 ) -> dict:
     """Answer ``question`` from retrieved similar cases.
 
     ``allow_template_fallback`` is used only by offline evaluation so the
-    verifier and metrics can run without a Gemini key; the demo keeps it False
-    and returns retrieval-only evidence instead.
+    verifier and metrics can run without an LLM key; the demo keeps it False
+    and returns retrieval-only evidence instead.  ``compute_confidence`` can be
+    turned off by offline RAGAS evaluation, which scores the answer itself.
     """
     question = (question or "").strip()
     if not question:
@@ -143,7 +149,9 @@ def ask(
     image_cases: list[dict] = []
     text_cases: list[dict] = []
     if study or upload_paths:
-        image_cases = image_search(study_id=study, image_paths=upload_paths)
+        image_cases = image_search(
+            study_id=study, image_paths=upload_paths, question=question
+        )
         result["query"]["arms"].append("image")
     text_cases = text_search(question)
     result["query"]["arms"].append("text")
@@ -191,18 +199,34 @@ def ask(
         _log({"timestamp": datetime.now(timezone.utc).isoformat(), **_log_view(result)})
         return result
 
-    if not gemini_available() and not allow_template_fallback:
+    if not llm_available() and not allow_template_fallback:
         result.update(
             status=RETRIEVAL_ONLY,
-            message=missing_gemini_reason(),
+            message=missing_llm_reason(),
         )
         _log({"timestamp": datetime.now(timezone.utc).isoformat(), **_log_view(result)})
         return result
 
     context_text = build_context(sections, stats)
-    if gemini_available():
-        answer_text = generate_gemini(question, context_text)
-        result["generator"] = "gemini"
+    if llm_available():
+        try:
+            answer_text, provider, fallback_from = generate_llm(
+                question, context_text
+            )
+        except Exception as exc:  # noqa: BLE001 - degrade to retrieval-only evidence
+            result.update(
+                status=RETRIEVAL_ONLY,
+                message=(
+                    f"LLM call failed ({exc}); retrieved evidence and computed "
+                    "stats are shown below."
+                ),
+            )
+            _log(
+                {"timestamp": datetime.now(timezone.utc).isoformat(), **_log_view(result)}
+            )
+            return result
+        result["generator"] = provider
+        result["llm_fallback_from"] = fallback_from
     else:
         answer_text = generate_template(question, sections, stats, corpus)
         result["generator"] = "template-fallback"
@@ -238,6 +262,18 @@ def ask(
             message="",
             answer=verification.answer,
         )
+        result["confidence"] = (
+            score_confidence(
+                question,
+                verification.answer,
+                sections,
+                verification,
+                provider=result.get("generator"),
+                stats=stats,
+            )
+            if compute_confidence
+            else {"score": None, "method": "disabled"}
+        )
 
     _log({"timestamp": datetime.now(timezone.utc).isoformat(), **_log_view(result)})
     return result
@@ -261,4 +297,6 @@ def _log_view(result: dict) -> dict:
         "citations": result.get("citations", []),
         "verification": result.get("verification"),
         "generator": result.get("generator"),
+        "llm_fallback_from": result.get("llm_fallback_from"),
+        "confidence": result.get("confidence"),
     }

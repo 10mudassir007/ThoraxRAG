@@ -13,9 +13,10 @@ Protocol
   unsupported-sentence rate after verification, image-card coverage for the
   text-only subset, and a no-context ablation.
 
-When ``GEMINI_API_KEY`` / ``GEMINI_MODEL`` are not set the script uses the
-deterministic extractive generator so the verifier and metrics still run; the
-CSV records ``generator = template-fallback``.  With a key it measures Gemini.
+When no LLM provider is configured (Gemini primary, Groq fallback) the script
+uses the deterministic extractive generator so the verifier and metrics still
+run; the CSV records ``generator = template-fallback``.  With a provider it
+measures that provider.
 
 Usage
 -----
@@ -36,15 +37,16 @@ import pandas as pd
 from src.rag import config
 from src.rag.corpus import RagCorpus, get_corpus
 from src.rag.generate import (
-    gemini_available,
-    generate_gemini,
+    generate_llm,
     generate_template,
     label_in_question,
+    llm_available,
+    llm_provider,
 )
 from src.rag.pipeline import ANSWERABLE, REFUSED, RETRIEVAL_ONLY, ask
 from src.rag.retrieval import best_text_score, text_search
 from src.rag.stats import NumberLedger
-from src.rag.verify import NUMBER_RE, verify_answer
+from src.rag.verify import NUMBER_RE, strip_citations, verify_answer
 
 DEFAULT_SEED = 42
 DEFAULT_ANSWERABLE = 40
@@ -160,7 +162,12 @@ def build_text_only(corpus: RagCorpus, n: int, seed: int) -> list[Question]:
             + '" What do the reports of similar cases say?'
         )
         questions.append(
-            Question(group="text_only", question=text, study_id=None, label=None)
+            Question(
+                group="text_only",
+                question=text,
+                study_id=None,
+                label=_preferred_label(study.labels),
+            )
         )
     return questions
 
@@ -186,7 +193,7 @@ def _gold_counts(result: dict) -> dict[str, int]:
 
 
 def _answer_numbers(answer: str) -> list[float]:
-    without_citations = re.sub(r"\[CXR\d+\]", "", answer or "")
+    without_citations = strip_citations(answer or "")
     return [
         float(match.replace(",", "")) for match in NUMBER_RE.findall(without_citations)
     ]
@@ -195,8 +202,8 @@ def _answer_numbers(answer: str) -> list[float]:
 def _ablation(question: str, corpus: RagCorpus) -> dict:
     """Same question with no retrieved context; measure uncited claims."""
     empty_ledger = NumberLedger(set())
-    if gemini_available():
-        text = generate_gemini(question, "NO RETRIEVED EVIDENCE WAS PROVIDED.")
+    if llm_available():
+        text, _, _ = generate_llm(question, "NO RETRIEVED EVIDENCE WAS PROVIDED.")
     else:
         label = label_in_question(question, corpus)
         pretty = (label or "a common finding").replace("_", " ")
@@ -265,6 +272,7 @@ def run(
             item.question,
             study_id=item.study_id,
             allow_template_fallback=True,
+            compute_confidence=False,
         )
         result["_group"] = item.group
         result["_gold"] = _gold_counts(result)
@@ -328,7 +336,7 @@ def run(
     text_coverage = _image_card_coverage(text_cases)
     text_agg = aggregate(text_answered)
 
-    generator = "gemini" if gemini_available() else "template-fallback"
+    generator = llm_provider() or "template-fallback"
     overall = aggregate(answered)
     study_agg = aggregate(study_answered)
 

@@ -1,9 +1,11 @@
 """Answer generation.
 
-The production path calls Gemini.  ``GEMINI_MODEL`` is required and there is no
-hardcoded fallback model.  When the key or model is missing the pipeline returns
-retrieval-only evidence; ``rag_eval`` may opt into the deterministic extractive
-generator below so the verifier and metrics can still be exercised offline.
+Gemini is the primary provider; Groq is the fallback.  Each model name comes
+from environment variables (``GEMINI_MODEL`` / ``GROQ_MODEL``), with no
+hardcoded model.  If Gemini is configured but the call fails, Groq is tried; if
+neither provider is configured the pipeline returns retrieval-only evidence.
+``rag_eval`` may opt into the deterministic extractive generator below so the
+verifier and metrics can run offline.
 """
 
 from __future__ import annotations
@@ -18,16 +20,50 @@ def gemini_available() -> bool:
     return bool(config.GEMINI_API_KEY and config.GEMINI_MODEL)
 
 
-def missing_gemini_reason() -> str:
+def groq_available() -> bool:
+    return bool(config.GROQ_API_KEY and config.GROQ_MODEL)
+
+
+def llm_available() -> bool:
+    return gemini_available() or groq_available()
+
+
+def llm_provider() -> str | None:
+    """Primary provider that will be tried first, or None."""
+    if gemini_available():
+        return "gemini"
+    if groq_available():
+        return "groq"
+    return None
+
+
+def llm_status() -> dict[str, object]:
+    """Provider configuration for the health endpoint."""
+    return {
+        "configured": llm_available(),
+        "primary": llm_provider(),
+        "gemini": gemini_available(),
+        "groq": groq_available(),
+        "gemini_model": config.GEMINI_MODEL or None,
+        "groq_model": config.GROQ_MODEL or None,
+    }
+
+
+def missing_llm_reason() -> str:
     missing = []
     if not config.GEMINI_API_KEY:
         missing.append("GEMINI_API_KEY")
     if not config.GEMINI_MODEL:
         missing.append("GEMINI_MODEL")
+    if not config.GROQ_API_KEY:
+        missing.append("GROQ_API_KEY")
+    if not config.GROQ_MODEL:
+        missing.append("GROQ_MODEL")
     return (
-        "Generation is disabled because "
-        + " and ".join(missing)
-        + " is not set. Retrieved evidence and computed stats are shown below."
+        "Generation is disabled because no LLM provider is configured (missing "
+        + ", ".join(missing)
+        + "). Set GEMINI_API_KEY + GEMINI_MODEL, or GROQ_API_KEY + GROQ_MODEL. "
+        "Retrieved evidence and computed stats are shown below."
     )
 
 
@@ -49,6 +85,67 @@ def generate_gemini(question: str, context_text: str) -> str:
     if not text:
         raise RuntimeError("Gemini returned an empty response")
     return text
+
+
+def generate_groq(question: str, context_text: str) -> str:
+    """Call Groq with the grounded prompt.  Model name comes from env.
+
+    Groq's reasoning models can burn the whole completion budget on reasoning
+    and return no answer text.  The call caps total completion tokens, asks for
+    low reasoning effort, and hides reasoning; if reasoning still exhausts the
+    budget, it retries once with reasoning disabled.
+    """
+    from groq import Groq
+
+    client = Groq(api_key=config.GROQ_API_KEY)
+    prompt = build_prompt(question, context_text)
+
+    def complete(effort: str):
+        return client.chat.completions.create(
+            model=config.GROQ_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+            max_completion_tokens=config.GROQ_MAX_COMPLETION_TOKENS,
+            reasoning_effort=effort,
+            reasoning_format=config.GROQ_REASONING_FORMAT,
+        )
+
+    response = complete(config.GROQ_REASONING_EFFORT)
+    text = (response.choices[0].message.content or "").strip()
+    if not text:
+        # Reasoning used the whole budget; ask again without reasoning.
+        response = complete("none")
+        text = (response.choices[0].message.content or "").strip()
+    if not text:
+        raise RuntimeError("Groq returned an empty response after disabling reasoning")
+    return text
+
+
+def generate_llm(question: str, context_text: str) -> tuple[str, str, str | None]:
+    """Generate with Gemini, falling back to Groq.
+
+    Returns ``(text, provider, fallback_from)``.  ``fallback_from`` is
+    ``"gemini"`` when Gemini was configured but failed and Groq answered.
+    """
+    errors: list[str] = []
+    fallback_from: str | None = None
+
+    if gemini_available():
+        try:
+            return generate_gemini(question, context_text), "gemini", None
+        except Exception as exc:  # noqa: BLE001 - fall back on any provider error
+            errors.append(f"gemini: {exc}")
+            fallback_from = "gemini"
+
+    if groq_available():
+        try:
+            return generate_groq(question, context_text), "groq", fallback_from
+        except Exception as exc:  # noqa: BLE001 - report the combined failure
+            errors.append(f"groq: {exc}")
+
+    if not errors:
+        raise RuntimeError("no LLM provider is configured")
+    raise RuntimeError("all configured LLM providers failed: " + "; ".join(errors))
 
 
 _LABEL_IN_QUESTION_RE = None  # reserved for a future fuzzy matcher
@@ -83,7 +180,7 @@ def generate_template(
 
     It writes sentences directly from the computed stats, with case citations.
     It is intentionally simple; it exists so ``rag_eval`` can measure the
-    verifier / grounding logic when no Gemini key is configured.
+    verifier / grounding logic when no LLM key is configured.
     """
     by_section = {item.section: item for item in stats}
     label = label_in_question(question, corpus)
