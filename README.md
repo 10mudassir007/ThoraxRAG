@@ -198,15 +198,17 @@ The cloud path is supported by the loader, but as noted in the limitations it ha
 ### How it works
 
 1. **Input** — a free-text question, plus optionally one or two uploaded images or a dataset `study_id`.
-2. **Image arm** (only with images or a study ID) — `proj-v1` top 10. A dataset study uses its stored cross-fit 17-d vector and is excluded from its own results; uploads use the existing `src.search.search` path.
-3. **Text arm** (always) — the question is embedded with the BiomedCLIP text tower, centered with the saved report-v1 mean (`models/report_v1_centering.npz`, built once by `src/rag/centering.py`), and compared with the report collection. The top 20 are filtered to studies with an image on disk and the top 8 are kept.
-4. **Two labelled sections** — *"Cases visually similar to your image/study"* and *"Cases whose reports match your description"*. If only text is given, only the text section is shown.
-5. **Stats in code** — per section, how many retrieved studies carry each of the 17 labels, next to the corpus base rate over the 3,851 image-backed studies. The text-arm table is labelled *"reflects your description, not prevalence"* and is never used to claim how common a finding is among similar cases.
-6. **Context** — per retrieved study: `study_id`, labels, findings, impression and its images. Nothing else is passed to the model.
-7. **Generation** — Gemini via `GEMINI_API_KEY`; the model name comes from `GEMINI_MODEL` (there is no hardcoded model). Prompt rules: context only, cite every claim as `[CXRxxxx]`, no diagnosis/treatment/prognosis, no statements about the user's own image or patient, state that these are similar past cases, refuse when the evidence does not answer.
-8. **Verification** — every cited ID must be in the retrieved set; every number must match a computed stat; sentences with an unknown citation, an unmatched number, or a numeric claim without a citation are dropped. A refusal is returned if nothing survives.
-9. **Refusal path** — no LLM call when the question asks for diagnosis/treatment/prognosis, when a text-only retrieval is weak (best report-v1 similarity below `0.36`, or the question has no chest X-ray anchor), or when no case is retrieved. If `GEMINI_API_KEY` or `GEMINI_MODEL` is missing, the API returns retrieval-only evidence plus the stats and a clear message.
-10. **Logging** — question, arms, retrieved IDs, answer, citations and verification are appended to `logs/rag.jsonl`.
+2. **Image arm** (only with images or a study ID) — `proj-v1` candidates. A dataset study uses its stored cross-fit 17-d vector and is excluded from its own results; uploads use the existing `src.search.search` path.
+3. **Text arm** (always) — the question is embedded with the BiomedCLIP text tower, centered with the saved report-v1 mean (`models/report_v1_centering.npz`, built once by `src/rag/centering.py`), and compared with the report collection.
+4. **Reranking (both arms)** — a candidate pool of `RERANK_CANDIDATES` (default 160) is reordered by a cross-encoder before the final top 10 (image) / top 8 (text) are kept. Cohere Rerank (`rerank-v3.5`) is used automatically when `COHERE_API_KEY` is set; otherwise a local `sentence-transformers` cross-encoder runs on CPU. `RERANK_PROVIDER=auto|cohere|local|off` overrides the choice, and if the reranker errors the original semantic order is kept. Cohere calls are batched at its 100-document limit.
+5. **Two labelled sections** — *"Cases visually similar to your image/study"* and *"Cases whose reports match your description"*. If only text is given, only the text section is shown.
+6. **Stats in code** — per section, how many retrieved studies carry each of the 17 labels, next to the corpus base rate over the 3,851 image-backed studies. The text-arm table is labelled *"reflects your description, not prevalence"* and is never used to claim how common a finding is among similar cases.
+7. **Context** — per retrieved study: `study_id`, labels, findings, impression and its images, plus the computed stats. Nothing else is passed to the model.
+8. **Generation** - Gemini is the primary LLM and Groq is the fallback; each model name comes from its env variable (`GEMINI_MODEL` / `GROQ_MODEL`), with no hardcoded model. If Gemini is configured but fails, Groq is tried automatically. Groq calls cap total completion tokens (`GROQ_MAX_COMPLETION_TOKENS`, default 768 so it fits the free-tier output limit), use `reasoning_effort=low`, and hide reasoning from the answer; if reasoning consumes the whole budget and returns no text, the call retries once with reasoning disabled. Prompt rules: context only, cite every claim as `[CXRxxxx]`, no diagnosis/treatment/prognosis, no statements about the user's own image or patient, state that these are similar past cases, refuse when the evidence does not answer.
+9. **Verification** — every cited ID must be in the retrieved set; every number must match a computed stat; sentences with an unknown citation, an unmatched number, or a numeric claim without a citation are dropped. A refusal is returned if nothing survives.
+10. **Refusal path** - no LLM call when the question asks for diagnosis/treatment/prognosis, when a text-only retrieval is weak (best report-v1 similarity below `0.36`, or the question has no chest X-ray anchor), or when no case is retrieved. If no provider is configured (`GEMINI_API_KEY` + `GEMINI_MODEL`, or `GROQ_API_KEY` + `GROQ_MODEL`), the API returns retrieval-only evidence plus the stats and a clear message.
+11. **Per-answer confidence** — every answered response carries a `confidence` object. With RAGAS installed and a provider configured it is RAGAS **faithfulness + answer relevancy** on the answer and the same evidence the generator saw (retrieved cases and computed stats; BiomedCLIP embeddings), with the verifier/retrieval heuristic as a fallback; otherwise the heuristic is used. `RAG_CONFIDENCE_MODE` (`ragas` default, `heuristic`, `off`) controls it, and the score is shown in the UI.
+12. **Logging** — question, arms, retrieved IDs, answer, citations, verification and confidence are appended to `logs/rag.jsonl`.
 
 ### Guardrails
 
@@ -229,20 +231,29 @@ curl -X POST http://127.0.0.1:7860/api/ask \
 # evaluation (writes results/rag_eval.csv)
 $env:QDRANT_LOCAL_PATH = "data/qdrant_local"
 uv run python -m src.eval.rag_eval
+
+# whole-system RAGAS evaluation (writes results/ragas_eval.csv)
+uv sync --extra ragas
+uv run python -m src.eval.ragas_eval --n 10 --provider gemini
+
+# optional: switch both retrieval arms to Cohere Rerank (cloud, no local model)
+# COHERE_API_KEY=...   RERANK_PROVIDER=auto   RERANK_CANDIDATES=160
 ```
+
+`src/eval/ragas_eval.py` is standalone: it calls `src.rag.pipeline.ask` directly and does **not** go through the FastAPI endpoints.
 
 ### Evaluation (`results/rag_eval.csv`)
 
-40 answerable study-mode questions from fold 0 (held out from the cross-fit image vectors), 15 text-only questions built from held-out report findings with label words removed, and 10 unanswerable/unsafe questions; seed 42. No `GEMINI_API_KEY` is configured in this workspace, so the table below is the deterministic extractive fallback, not Gemini; the generation path and verifier are the same.
+40 answerable study-mode questions from fold 0 (held out from the cross-fit image vectors), 15 text-only questions built from held-out report findings with label words removed, and 10 unanswerable/unsafe questions; seed 42. The committed `results/rag_eval.csv` was produced with the deterministic extractive fallback (provider keys were not configured at the time); rerun `python -m src.eval.rag_eval` with Gemini or Groq configured to measure live LLM answers. The generation path and verifier are the same.
 
 | Group | Metric | n | Value |
 |---|---|---:|---:|
 | answerable | citation validity | 40 | 1.000 |
 | answerable | numeric-claim accuracy | 40 | 1.000 |
 | answerable | unsupported-sentence rate | 40 | 0.000 |
-| text-only | citation validity | 11 | 1.000 |
-| text-only | numeric-claim accuracy | 11 | 1.000 |
-| text-only | answered / refused | 15 | 11 / 4 |
+| text-only | citation validity | 10 | 1.000 |
+| text-only | numeric-claim accuracy | 10 | 1.000 |
+| text-only | answered / refused | 15 | 10 / 5 |
 | text-only | image-card coverage | 120 | 1.000 |
 | answerable + unanswerable | refusal precision | 50 | 1.000 |
 | answerable + unanswerable | refusal recall | 50 | 1.000 |
@@ -251,15 +262,64 @@ uv run python -m src.eval.rag_eval
 
 The no-context ablation is the point: with no retrieved context the same generator makes a specific, uncited claim in every case, while the grounded path cites every numeric claim and passes verification.
 
-**Report-v1 score calibration.** Best text-arm similarity was 0.337 / 0.424 / 0.559 (min / median / max) for the 40 answerable questions, 0.320 / 0.492 / 0.774 for the 15 text-only questions, and 0.369 / 0.459 / 0.612 for the 10 unanswerable questions. The distributions overlap, so the weak-retrieval guard pairs the `0.36` similarity floor with a clinical-anchor check; 4 of the 15 text-only questions were refused as weak.
+**Report-v1 score calibration.** After reranking, best text-arm similarity was 0.211 / 0.285 / 0.485 (min / median / max) for the 40 answerable questions, 0.256 / 0.401 / 0.774 for the 15 text-only questions, and 0.242 / 0.294 / 0.439 for the 10 unanswerable questions. The distributions overlap, so the weak-retrieval guard pairs the `0.36` similarity floor with a clinical-anchor check; 5 of the 15 text-only questions were refused as weak.
+
+### Reranking
+
+Both arms retrieve a wider candidate pool and reorder it with a cross-encoder before the final top-k:
+
+- **Cloud first.** With `COHERE_API_KEY` set, `RERANK_PROVIDER=auto` calls Cohere Rerank (`COHERE_RERANK_MODEL`, default `rerank-v3.5`). No local model or GPU is needed, so this is the deployment path. Cohere accepts at most 100 documents per call, so the 160-document pool is scored in two batches and merged by score.
+- **Local fallback.** Without a Cohere key, `cross-encoder/ms-marco-MiniLM-L-6-v2` runs on CPU (`RERANK_MODEL` overrides it). `RERANK_PROVIDER=off` disables reranking; if the reranker errors, retrieval keeps its original order.
+- **Measured effect.** On six held-out study queries, the mean share of the query's gold label in the returned top 10 was **0.150** without reranking (40 candidates), **0.617** with 40 candidates reranked, **0.767** at 80, and **0.883** at 160. `RERANK_CANDIDATES=160` is the default; this is an internal tuning check on six queries, not the headline retrieval metric.
+
+The image arm scores candidates by their report text against the question (labels included, because the question usually names a finding). The text arm scores findings + impression only, so the reranker judges report wording rather than echoing labels.
+
+### RAGAS evaluation (`results/ragas_eval.csv`)
+
+Per-answer confidence uses RAGAS **faithfulness + answer relevancy**. The separate `src/eval/ragas_eval.py` script scores the whole system (retrieval and generation) on a sample: it calls the pipeline directly (no API), then scores
+
+- **retrieval against ground truth**: for each question, whether each returned case really carries the question's dataset label. This gives label precision, hit@k, average precision and label coverage without an LLM judge.
+- **generation with RAGAS**: faithfulness, answer relevancy and answer correctness against a **label-grounded reference** built from the dataset labels and computed stats, not from another LLM summary.
+- **coverage and verification**: image-card coverage plus the pipeline's own citation/numeric checks.
+
+Every row keeps the question, answer, reference and gold label in the CSV, so a score can be audited rather than trusted.
+
+A 10-question run (6 study-mode, 4 text-only; 9 answered, 1 weak-retrieval refusal; judge and generator Gemini `gemini-3.1-flash-lite`):
+
+| Layer | Metric | Value |
+|---|---|---:|
+| Retrieval (ground truth) | label precision | 0.7175 |
+| Retrieval (ground truth) | hit@k | 1.000 |
+| Retrieval (ground truth) | average precision | 0.8691 |
+| Retrieval (ground truth) | label coverage | 0.7175 |
+| Coverage | image-card coverage | 1.000 |
+| Generation | faithfulness | 0.8784 |
+| Generation | answer relevancy | 0.6901 |
+| Generation | answer correctness | 0.7193 |
+| Verification | citation validity | 1.000 |
+| Verification | numeric claims / correct | 6.33 / 5.89 |
+| Verification | dropped sentences per answer | 0.10 |
+
+Retrieval ground truth is the strict part: for the six study-mode questions, five had precision 1.000 (all ten returned cases carried the gold label); the exception was the generic "which findings" question (0.300), where a neighbour set is not expected to be single-label. The text-only group includes one description whose source label differs from the finding its wording expresses, so its reference and its gold-label metric can diverge; the CSV keeps both.
+
+```bash
+uv sync --extra ragas
+$env:QDRANT_LOCAL_PATH = "data/qdrant_local"
+uv run python -m src.eval.ragas_eval --n 10 --provider gemini   # or --provider groq
+```
+
+`--provider` selects the judge only; answers use the pipeline's normal Gemini → Groq fallback. The committed CSV above was run with `GEMINI_MODEL=gemini-3.1-flash-lite` because the configured `gemini-3.5-flash-lite` hit its free-tier daily quota mid-run; the code has no model default, so switching back is an env change. Groq judges use a 200-token cap and two workers so a run fits the free-tier output-tokens-per-minute limit.
 
 ### RAG limitations
 
 - **Neighbours share a label only about 1 in 5 times.** The frozen evaluation shows a query finding appears in **21.6%** of its top-10 results (chance **9.5%**). Answers therefore describe *similar past cases*, never the user's case, and the model is instructed to say so.
 - **The text arm does not measure prevalence.** Its counts reflect the question's wording; only the image arm may support "how many similar cases show X". With no image or study ID the answer must say that this cannot be answered.
-- **Text retrieval is weak and overlapping.** Absolute report-v1 similarity does not cleanly separate on-topic from off-topic questions, so refusal is conservative and threshold-plus-anchor based.
-- **Generation is untested live here.** No Gemini key is configured; the eval numbers are the extractive fallback. Add `GEMINI_API_KEY` and `GEMINI_MODEL` to exercise the Gemini path.
+- **Text retrieval is weak and overlapping.** Absolute report-v1 similarity does not cleanly separate on-topic from off-topic questions, so refusal is conservative and threshold-plus-anchor based; 5 of 15 text-only eval questions were refused.
+- **Reranking is question-aware.** The image arm's order is reordered by report text against the question, so the returned ten are "visually similar candidates that also match the question", not a pure image-space top 10. Without `COHERE_API_KEY` the local cross-encoder runs on CPU and adds roughly a second of latency per arm. The Cohere path is implemented and unit-tested for batching, but has not been exercised against a live Cohere key in this environment.
+- **Generation was tested live with both Gemini and Groq.** The committed `results/rag_eval.csv` remains the deterministic extractive-fallback run so it is reproducible without API keys; `results/ragas_eval.csv` is the live 10-question run. Groq uses `reasoning_effort=low` and a 768-token completion cap (free-tier output limit); if reasoning consumes the budget it retries with reasoning disabled.
 - **Same retrieval limits as v1** apply: 104 image-less studies are unreachable, labels are a proxy, and the rarest findings remain noisy.
+- **RAGAS and the confidence score are LLM judgements, not ground truth.** The retrieval precision/AP/hit numbers are label-based ground truth, but faithfulness, answer relevancy and answer correctness are produced by an LLM judge; they measure grounding and agreement with the label-grounded reference, not clinical correctness. The committed RAGAS table is a 10-question sample judged by `gemini-3.1-flash-lite`, so treat it as directional rather than a benchmark.
+- **Text-only references use the dominant retrieved label.** A text-only question has no external gold label (only its source study does), so its ideal answer is grounded in the most frequent label among the report-matched cases. The `gold_label` column still records the source study's label, which is why the two can differ for a description that names another finding.
 
 ## Repository layout
 
@@ -268,14 +328,14 @@ run_all.py         full pipeline runner (--from / --only / --force)
 src/data/          parsing, labeling, folds, hand-check tooling
 src/embed/         BiomedCLIP image/text embeddings and view classification
 src/index/         Qdrant loading and the final proj-v1 index builder
-src/eval/          baselines, diagnostics, fusion, projection, failure analysis, RAG eval
-src/rag/           grounded QA: two retrieval arms, stats, context, generation, verification
+src/eval/          baselines, diagnostics, fusion, projection, failure analysis, RAG + RAGAS eval
+src/rag/           grounded QA: retrieval arms, stats, context, generation, verification, confidence
 src/analysis/      indication extraction check
 src/search.py      image(s) -> study vector -> projection -> Qdrant search
 app/main.py        test-only FastAPI demo (delete after testing)
 app/static/        test-only demo page (delete after testing)
 models/            proj-v1 query models, view classifier, report-v1 centering mean
-results/           frozen evaluation CSVs (including rag_eval.csv)
+results/           frozen evaluation CSVs (including rag_eval.csv, ragas_eval.csv)
 logs/              rag.jsonl run log (gitignored)
 configs/           paths and tracked label taxonomy
 tests/             parsing, labeling and RAG verification tests

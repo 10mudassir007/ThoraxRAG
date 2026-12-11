@@ -24,7 +24,7 @@ A chest X-ray **similar-case retrieval** system over the IU X-Ray (Open-i) colle
 | 5 | Final projection index (`proj-v1`) and search API | ✅ done | `src/index/build_final_index.py`, `src/search.py`, `models/studies_proj.*` |
 | 6 | Demo UI | 🟡 test-only | `app/main.py`, `app/static/index.html` at `http://127.0.0.1:7860/test/` |
 | 7 | Docs (README, this status doc) | 🟡 partial | `README.md` rewritten; 2–3 page writeup pending |
-| 8 | Grounded QA / RAG layer | 🟡 implemented; Gemini path untested | `src/rag/`, `src/eval/rag_eval.py`, `results/rag_eval.csv` |
+| 8 | Grounded QA / RAG layer | 🟡 implemented; Gemini/Groq + reranker + RAGAS confidence | `src/rag/`, `src/eval/rag_eval.py`, `src/eval/ragas_eval.py`, `results/rag_eval.csv`, `results/ragas_eval.csv` |
 | 9 | One-command pipeline / CI / public demo | 🟡 runner done; CI and public demo pending | `run_all.py` |
 
 ---
@@ -92,6 +92,9 @@ image(s)  →  BiomedCLIP (L2-normalized, 512-d)
 | `src/eval/run_fusion.py` | z-score fusion + α sensitivity + oracle |
 | `src/eval/run_projection.py` | whitening and supervised label-projection ablation |
 | `src/eval/failure_analysis.py` | failure/composition analysis, rare-label cases |
+| `src/eval/rag_eval.py` | grounded QA metrics: citations, numbers, refusal, ablation |
+| `src/eval/ragas_eval.py` | standalone whole-system RAGAS evaluation (retrieval + generation) |
+| `src/rag/` | grounded QA: arms, stats, context, generation, verification, confidence |
 | `src/index/build_final_index.py` | builds `proj-v1` (centering, cross-fit, models, Qdrant load) |
 | `src/search.py` | search API over `studies_proj` |
 | `app/main.py`, `app/static/index.html` | **test-only** FastAPI demo (delete when testing is over) |
@@ -113,7 +116,7 @@ Every row carries `ci_low` / `ci_high`.
 - Qdrant `data/qdrant_local/`: `images` 7,470 · `indication` 2,112 · `report` 3,955 · `studies_proj` 3,851 (17-d cosine).
 - Folds: 0:792 · 1:768 · 2:794 · 3:805 · 4:796.
 - Models: `models/studies_proj.joblib` + `.json` (proj-v1), `models/view_classifier.joblib`.
-- Tests: `21 passed` (`pytest -q`).
+- Tests: `44 passed` (`pytest -q`).
 
 ---
 
@@ -124,17 +127,17 @@ Every row carries `ci_low` / `ci_high`.
 3. **Rare findings stay weak**: on the centered arm `tortuous_aorta` MAP is **0.0667**; the projection helps (**0.0792**) but the rarest labels remain noisy (small n, high variance).
 4. **Labels are a proxy**: MeSH + negation-aware text rules. `normal` / `other_abnormal` are fallbacks with no MeSH mapping. Label precision is not measured; no filled human sample is committed.
 5. **Demo is test-only**: no auth, no rate limiting, local-only, demo packages live behind the optional `demo` group (`uv sync --extra demo`; a plain `uv sync` removes them). Not a product surface.
-6. **RAG generation is untested live**: no `GEMINI_API_KEY` / `GEMINI_MODEL` is configured, so the API returns retrieval-only evidence and the eval uses the deterministic extractive fallback. The report-v1 text scores overlap for on-topic and off-topic questions, so refusal is threshold-plus-anchor based.
+6. **RAG generation is tested live with Gemini and Groq**; the committed `results/rag_eval.csv` is the deterministic extractive fallback run (reproducible offline), and `results/ragas_eval.csv` is the live 10-question RAGAS run. Both retrieval arms use a cloud-first Cohere reranker with a local cross-encoder fallback; Cohere is implemented and unit-tested but no live Cohere key is configured here. Groq uses `reasoning_effort=low` plus a 768-token completion cap (free-tier output limit), and retries with reasoning disabled when the cap is exhausted. The report-v1 text scores overlap for on-topic and off-topic questions, so refusal is threshold-plus-anchor based.
 7. **No CI, no public demo** (HF Spaces), no figures, no writeup.
 8. **Qdrant Cloud is not validated against a real cluster.** The embedded local store works end to end; cloud-first ordering and fallback were tested with an intentionally unreachable cloud URL, but no `QDRANT_CLOUD_URL` / `QDRANT_CLOUD_API_KEY` is configured in the workspace.
-9. **Environment resolved**: scikit-learn is pinned to 1.8.0 (the version the saved models were trained with), `uv.lock` is regenerated, and `uv sync --extra demo` succeeds; `pytest -q` is 21 passed. Work is committed except for the RAG addition.
+9. **Environment resolved**: scikit-learn is pinned to 1.8.0 (the version the saved models were trained with), `uv.lock` is regenerated, and `uv sync --extra demo --extra ragas` succeeds; `pytest -q` is 44 passed. Reranker/RAGAS changes are pending commit.
 
 ---
 
 ## 7. What's next
 
 ### P0 — finish v1
-1. **Grounded QA layer** (plan §7/§8): implemented in `src/rag/` with two retrieval arms, code-computed stats, citation/numeric verification, refusal and logging. The Gemini path needs `GEMINI_API_KEY` / `GEMINI_MODEL`; without them the API returns retrieval-only evidence. `results/rag_eval.csv` records the deterministic-fallback evaluation and the no-context ablation.
+1. **Grounded QA layer** (plan §7/§8): implemented in `src/rag/` with two retrieval arms, code-computed stats, citation/numeric verification, refusal and logging. Gemini is the primary LLM and Groq is the fallback; without either provider the API returns retrieval-only evidence. `results/rag_eval.csv` records the deterministic-fallback evaluation and the no-context ablation.
 2. **One-command pipeline** (`make data` / `make embed` / `make eval` or a single runner script) and a CI job running `pytest`.
 3. **README writeup**: per-finding tables, the proxy-evaluation limitation, the not-a-medical-device disclaimer, and the 104-study exclusion.
 4. **Decide the demo's fate**: keep the test-only FastAPI app for manual checks, or build the real demo (plan day 6–7: Gradio/HF Spaces on CPU) on top of `src/search.py`.
@@ -176,13 +179,15 @@ Every extension in the source plan is accounted for below.
 ### Flow
 
 1. **Question + optional image(s) / study ID** — e.g. "What did similar cases with low lung volumes show?" or "Do cases like this usually also have an effusion?"
-2. **Image arm** (only with images or a study ID) — `proj-v1` top 10; a dataset study uses its stored cross-fit vector and is excluded from its own results. Section: *"Cases visually similar to your image/study"*.
-3. **Text arm** (always) — question embedded with the BiomedCLIP text tower, centered with the saved report-v1 mean, report collection top 20 filtered to image-backed studies, top 8 kept. Section: *"Cases whose reports match your description"*. There is no rank fusion; the two sections are shown and counted separately.
-4. **Stats in code** — per section label counts plus corpus base rates. Image-arm counts are evidence about similar cases; text-arm counts are labelled *"reflects your description, not prevalence"* and may not support prevalence claims.
-5. **Grounded context** — per retrieved study: `study_id`, labels, findings, impression and image references. Nothing else is used.
-6. **Answer** — Gemini via `GEMINI_API_KEY`; model from `GEMINI_MODEL`. Rules: context only, cite every claim `[CXRxxxx]`, no diagnosis/treatment/prognosis, results are similar past cases.
-7. **Verify** — every citation resolves to a retrieved study; every number matches a computed stat; numeric claims without a citation and sentences with unmatched numbers are dropped.
-8. **Refusal** — no LLM call for diagnosis/treatment/prognosis, for weak text-only retrieval (`0.36` similarity floor plus a chest X-ray anchor), or when no case is retrieved. Missing key returns retrieval-only evidence.
+2. **Image arm** (only with images or a study ID) — `proj-v1` candidates; a dataset study uses its stored cross-fit vector and is excluded from its own results. Section: *"Cases visually similar to your image/study"*.
+3. **Text arm** (always) — question embedded with the BiomedCLIP text tower, centered with the saved report-v1 mean, report collection candidates filtered to image-backed studies. Section: *"Cases whose reports match your description"*. There is no rank fusion; the two sections are shown and counted separately.
+4. **Rerank both arms** — a 160-candidate pool is reordered by Cohere Rerank (cloud, when `COHERE_API_KEY` is set) or a local cross-encoder, then top 10 (image) / top 8 (text) are kept. Failing rerankers fall back to the original order; `RERANK_PROVIDER=off` disables the step.
+5. **Stats in code** — per section label counts plus corpus base rates. Image-arm counts are evidence about similar cases; text-arm counts are labelled *"reflects your description, not prevalence"* and may not support prevalence claims.
+6. **Grounded context** — per retrieved study: `study_id`, labels, findings, impression and image references, plus the computed stats. Nothing else is used.
+7. **Answer** - Gemini primary, Groq fallback; model names from `GEMINI_MODEL` / `GROQ_MODEL`. Rules: context only, cite every claim `[CXRxxxx]`, no diagnosis/treatment/prognosis, results are similar past cases.
+8. **Verify** — every citation resolves to a retrieved study; every number matches a computed stat; numeric claims without a citation and sentences with unmatched numbers are dropped.
+9. **Confidence** — RAGAS faithfulness + answer relevancy per answer over the same evidence (cases + stats), with a heuristic fallback, returned in `confidence`.
+10. **Refusal** - no LLM call for diagnosis/treatment/prognosis, for weak text-only retrieval (`0.36` similarity floor plus a chest X-ray anchor), or when no case is retrieved. Missing provider credentials return retrieval-only evidence.
 
 ### Guardrails
 
@@ -194,12 +199,14 @@ Every extension in the source plan is accounted for below.
 ### Evaluation
 
 - 40 answerable study-mode questions from fold 0 (held out from the cross-fit vectors), 15 text-only questions built from held-out report findings, 10 unanswerable/unsafe questions; seed 42.
-- Metrics: citation validity, numeric-claim accuracy, refusal precision/recall, unsupported-sentence rate, text-only image-card coverage, and a no-context ablation.
-- `results/rag_eval.csv` records the table; `logs/rag.jsonl` records each question, retrieved IDs, answer and verification.
+- Metrics: citation validity, numeric-claim accuracy, refusal precision/recall, unsupported-sentence rate, text-only image-card coverage, and a no-context ablation. Current CSV: all citation/numeric metrics 1.000, refusal precision/recall 1.000, text-only answered/refused 10/15.
+- `results/rag_eval.csv` records the table; `logs/rag.jsonl` records each question, retrieved IDs, answer, verification and confidence.
+- `src/eval/ragas_eval.py` is a standalone whole-system evaluation: **label-based retrieval ground truth** (precision, hit@k, average precision, label coverage) plus RAGAS generation metrics against label-grounded references. `results/ragas_eval.csv` is the live 10-question run: retrieval precision 0.7175, AP 0.8691, hit@k 1.000; faithfulness 0.8784, answer relevancy 0.6901, answer correctness 0.7193; citation validity 1.000.
+- Reranker tuning check (6 study queries, gold-label share in top 10): 0.150 semantic-only → 0.617 at 40 candidates → 0.883 at 160, which is why 160 is the default.
 
 ### Status
 
-🟡 Implemented 2026-12-10 in `src/rag/` and `src/eval/rag_eval.py`, with `POST /api/ask`, the "Ask a question" UI tab, and `results/rag_eval.csv`. The evaluation ran with the deterministic extractive fallback because no `GEMINI_API_KEY` is configured; the Gemini generation path is implemented but has not been exercised live. Depends on an LLM API key for grounded prose; the retrieval, stats, verification, refusal and logging paths are exercised.
+🟡 Implemented 2026-12-10 in `src/rag/` and `src/eval/rag_eval.py`, with `POST /api/ask`, the "Ask a question" UI tab, and `results/rag_eval.csv`. Gemini (primary) and Groq (fallback) are wired and live-tested; both retrieval arms now rerank (Cohere cloud-first, local cross-encoder fallback); per-answer RAGAS confidence and the standalone `src/eval/ragas_eval.py` whole-system evaluation are added. The committed `rag_eval.csv` is the deterministic extractive fallback; `ragas_eval.csv` is the live 10-question run.
 
 ---
 
@@ -207,7 +214,7 @@ Every extension in the source plan is accounted for below.
 
 ```bash
 # tests
-$env:PYTHONPATH='.'; uv run pytest -q            # 21 passed
+$env:PYTHONPATH='.'; uv run pytest -q            # 44 passed
 
 # evaluation (each writes results/<name>.csv)
 python -m src.eval.run_baselines
@@ -228,6 +235,10 @@ python -m src.rag.centering
 
 # grounded QA evaluation (writes results/rag_eval.csv)
 python -m src.eval.rag_eval
+
+# whole-system RAGAS evaluation (writes results/ragas_eval.csv)
+uv sync --extra ragas
+python -m src.eval.ragas_eval --n 10 --provider gemini
 
 # test-only demo
 uv sync --extra demo
