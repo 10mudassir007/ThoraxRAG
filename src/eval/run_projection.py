@@ -591,7 +591,7 @@ def main() -> None:
         f"{'label':32s} {'n_q':>5s} {'image_centered':>15s} "
         f"{'whitened':>10s} {'supervised':>11s}"
     )
-    for label_col, label in enumerate(label_names):
+    for label in label_names:
         values = {}
         for method in ("image_centered", "whitened", "supervised_projection"):
             row = results[

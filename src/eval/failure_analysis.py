@@ -589,7 +589,7 @@ def main() -> None:
         f"{'system':24s} {'group':15s} {'n_q':>5s} {'P@10 (no normal)':>28s} "
         f"{'P@10 (full)':>12s} {'delta':>9s}"
     )
-    for system, run in restricted_runs.items():
+    for system, _run in restricted_runs.items():
         full_run = full_runs[system]
         for group, indices in (
             ("macro_all_17", list(range(len(label_names)))),
@@ -622,7 +622,7 @@ def main() -> None:
         f"{'label':32s} {'n_mesh_q':>8s} {'image':>9s} {'supervised':>11s} "
         f"{'delta':>9s}"
     )
-    for label_col, label in enumerate(label_names):
+    for label in label_names:
         cells = {
             system: mesh_table[
                 (mesh_table["system"] == system) & (mesh_table["label"] == label)

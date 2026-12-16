@@ -49,8 +49,10 @@ def stats_contexts(stats: list[SectionStats]) -> list[str]:
     return [
         "\n".join(
             [
-                f"COMPUTED LABEL STATS [{section_stats.section} arm] "
-                f"({section_stats.n_cases} cases; count/section cases, corpus base rate):",
+                (
+                    f"COMPUTED LABEL STATS [{section_stats.section} arm] "
+                    f"({section_stats.n_cases} cases; count/section cases, corpus base rate):"
+                ),
                 *_stats_lines(section_stats),
             ]
         )

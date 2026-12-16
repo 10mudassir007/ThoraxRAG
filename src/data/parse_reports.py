@@ -80,7 +80,7 @@ def parse_study_xml(
     root_dir: Path | None = None,
 ) -> tuple[dict, list[dict]]:
     """Parse one IU X-Ray XML report into a study record and its image records."""
-    root = ET.parse(xml_path).getroot()
+    root = ET.parse(xml_path).getroot()  # noqa: S314 - trusted local dataset XML
 
     uid_el = root.find("uId")
     if uid_el is None or "id" not in uid_el.attrib:

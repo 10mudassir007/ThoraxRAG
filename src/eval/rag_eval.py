@@ -38,12 +38,11 @@ from src.rag import config
 from src.rag.corpus import RagCorpus, get_corpus
 from src.rag.generate import (
     generate_llm,
-    generate_template,
     label_in_question,
     llm_available,
     llm_provider,
 )
-from src.rag.pipeline import ANSWERABLE, REFUSED, RETRIEVAL_ONLY, ask
+from src.rag.pipeline import ANSWERABLE, REFUSED, ask
 from src.rag.retrieval import best_text_score, text_search
 from src.rag.stats import NumberLedger
 from src.rag.verify import NUMBER_RE, strip_citations, verify_answer

@@ -105,7 +105,7 @@ def build_hand_check(
     seed: int = DEFAULT_SEED,
 ) -> pd.DataFrame:
     """Sample 51 rows (3 per label across 15 findings, normal, other_abnormal)."""
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - deterministic sampling, not security
     labeled = label_dataframe(studies_df)
     rows_list = [r for _, r in labeled.iterrows()]
     used_ids: set[str] = set()

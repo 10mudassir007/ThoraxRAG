@@ -61,9 +61,9 @@ from src.search import (
     INDEX_VERSION,
     META_PATH,
     MODEL_PATH,
-    VECTOR_DIM as PROJECTION_DIM,
     search,
 )
+from src.search import VECTOR_DIM as PROJECTION_DIM
 
 DEFAULT_IMAGE_EMB_DIR = Path("data/embeddings")
 DEFAULT_IMAGES_PARQUET = Path("data/processed/images.parquet")

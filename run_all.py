@@ -256,7 +256,7 @@ def run_step(step: Step, index: int, total: int) -> int:
     started = time.perf_counter()
     command = [sys.executable, "-m", step.module]
     try:
-        completed = subprocess.run(
+        completed = subprocess.run(  # noqa: S603 - fixed module list, no shell
             command,
             cwd=PROJECT_ROOT,
             env=os.environ.copy(),

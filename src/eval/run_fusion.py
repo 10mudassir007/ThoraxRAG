@@ -894,7 +894,7 @@ def main() -> None:
     for subset in ("all", "has_indication"):
         print(f"\n  subset = {subset}")
         print(f"  {'label':32s} {'n_q':>5s} {'image':>9s} {'fusion':>9s} {'ORACLE':>9s}")
-        for label_col, label in enumerate(label_names):
+        for label in label_names:
             cells = []
             for method in ("image_centered", "fusion", "ORACLE"):
                 row = results[

@@ -97,9 +97,9 @@ def indication_stats(
 
     rows: list[dict[str, object]] = []
     for label in labels:
-        positives = subset["labels"].map(lambda tags: label in tags).to_numpy()
+        positives = subset["labels"].map(lambda tags, label=label: label in tags).to_numpy()
         matches = subset["indication"].map(
-            lambda text: bool(matchers[label].search(text))
+            lambda text, matcher=matchers[label]: bool(matcher.search(text))
         ).to_numpy()
 
         n_pos = int(positives.sum())

@@ -10,7 +10,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import torch
 from PIL import Image
 
 MODEL_NAME = "hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224"
@@ -54,6 +53,7 @@ def load_biomedclip_encoder(
 ) -> Callable[[Sequence[Path]], np.ndarray]:
     """Load BiomedCLIP image tower and return a batch encoder fn(paths) -> float32 ndarray."""
     import open_clip
+    import torch
 
     model, _, preprocess = open_clip.create_model_and_transforms(model_name, device=device)
     model.eval()
