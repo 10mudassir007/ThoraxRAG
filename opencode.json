@@ -11,6 +11,10 @@
           "QDRANT_LOCAL_PATH": "data/qdrant_local",
           "COLLECTION_NAME": "mcp_memory"
         }
+      },
+      "upstash": {
+        "type": "remote",
+        "url": "https://mcp.upstash.com/mcp"
       }
     }
   }
