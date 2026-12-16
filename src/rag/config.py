@@ -98,15 +98,59 @@ GROQ_REASONING_FORMAT = (
     _format if _format in _ALLOWED_REASONING_FORMAT else "hidden"
 )
 
-# Per-answer confidence scoring.  "ragas" uses RAGAS faithfulness + answer
-# relevancy (needs a provider); "heuristic" uses only verification/retrieval
-# signals; "off" disables the confidence field.
-_confidence_mode = os.getenv("RAG_CONFIDENCE_MODE", "ragas").strip().lower()
+# Per-answer confidence scoring.  "heuristic" (production default) uses only
+# verification/retrieval signals and costs microseconds; "ragas" adds RAGAS
+# faithfulness + answer relevancy (needs a provider, ~30 s per answer); "off"
+# disables the confidence field.
+_confidence_mode = os.getenv("RAG_CONFIDENCE_MODE", "heuristic").strip().lower()
 RAG_CONFIDENCE_MODE = (
     _confidence_mode
     if _confidence_mode in {"ragas", "heuristic", "off"}
-    else "ragas"
+    else "heuristic"
 )
+
+# When mode=ragas, score in a background thread and let the client poll, so the
+# answer is not held for the judge.  Set false to compute it inline.
+RAG_CONFIDENCE_ASYNC = os.getenv("RAG_CONFIDENCE_ASYNC", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+# How long completed background confidence jobs stay available for polling.
+RAG_CONFIDENCE_JOB_TTL_SECONDS = max(
+    30, int(os.getenv("RAG_CONFIDENCE_JOB_TTL_SECONDS", "900"))
+)
+
+# Safety bound for one RAGAS judge run; on timeout the heuristic is returned.
+RAG_CONFIDENCE_TIMEOUT_SECONDS = max(
+    10, int(os.getenv("RAG_CONFIDENCE_TIMEOUT_SECONDS", "90"))
+)
+
+# Background RAGAS jobs are bounded so a request flood cannot spawn unbounded
+# threads or retain unbounded retrieved evidence.  When the pool is saturated the
+# answer falls back to the heuristic instead of queueing.
+RAG_CONFIDENCE_MAX_WORKERS = max(
+    1, int(os.getenv("RAG_CONFIDENCE_MAX_WORKERS", "2"))
+)
+RAG_CONFIDENCE_MAX_JOBS = max(1, int(os.getenv("RAG_CONFIDENCE_MAX_JOBS", "32")))
+
+# Outbound LLM request timeout (seconds).  A stalled provider must not hold a
+# worker thread forever.
+LLM_REQUEST_TIMEOUT_SECONDS = max(
+    5, int(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "60"))
+)
+
+# Privacy: the answer log keeps a hash of the question by default, not its text,
+# because a free-text question can contain patient information.  Set
+# RAG_LOG_CONTENT=true to store the raw question and answer.
+RAG_LOG_CONTENT = os.getenv("RAG_LOG_CONTENT", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 # A question that asks for diagnosis, treatment, prognosis or advice about a
 # patient is refused before any retrieval or LLM call.
@@ -138,4 +182,50 @@ UNSAFE_RE = re.compile("|".join(_UNSAFE_PATTERNS), re.IGNORECASE)
 SIMILAR_CASE_RE = re.compile(
     r"\b(similar cases|retrieved cases|these cases|the cases|neighbou?rs)\b",
     re.IGNORECASE,
+)
+
+# Output-side safety.  The generator prompt forbids advice, diagnosis, treatment,
+# prognosis and statements about the user or a patient; this is the enforcement
+# the verifier applies to the generated text, so those forms are dropped even if
+# the model ignores the prompt or the evidence contains injected instructions.
+# Retrieval answers are descriptive, so these forms are never legitimate.
+_HARD_UNSAFE_OUTPUT_PATTERNS = [
+    r"\byou (?:should|must|need to|ought to|have to)\b",
+    r"\b(?:we|i)\s+recommend\b",
+    (
+        r"\brecommend(?:ed|s)?\s+(?:that\s+)?(?:you|they|the patient|starting|"
+        r"treatment|therapy|surgery|follow[- ]?up|antibiotics?|imaging|biopsy)\b"
+    ),
+    r"\bconsult (?:your|a|the|an) (?:doctor|physician|radiologist|clinician|specialist)\b",
+    r"\bseek (?:immediate |urgent |prompt |medical )?(?:care|attention|treatment|help)\b",
+    (
+        r"\b(?:start|stop|continue|increase|decrease|avoid|take|begin)\s+"
+        r"(?:taking\s+|using\s+)?(?:a\s+|an\s+|the\s+)?"
+        r"(?:antibiotics?|steroids?|aspirin|ibuprofen|diuretic|anticoagulant|"
+        r"medication|medicine|drugs?|treatment|therapy|dosage|dose)\b"
+    ),
+    r"\b\d+(?:\.\d+)?\s?(?:mg|mcg|ml|mg/kg|milligrams?|units?)\b",
+    r"\b(?:you|the patient)\b[^.]{0,60}\b(?:diagnos\w+|treat\w+|prognos\w+|prescri\w+)\b",
+    r"\b(?:you|the patient) (?:have|has|likely has|probably has|may have|might have|could have)\b",
+    r"\byou (?:are|may be|might be|could be) (?:suffering|dying|sick|ill)\b",
+    (
+        r"\b(?:this|it|the image) (?:is|looks like|appears to be) "
+        r"(?:cancer|covid|tuberculosis|malignant|a tumor)\b"
+    ),
+]
+# Third-person attribution about the user/patient.  Dropped unless the sentence is
+# a negation/disclaimer ("this is not your X-ray"), so legit disclaimers survive.
+_ATTRIBUTION_PATTERNS = [
+    (
+        r"\b(?:your|my|the patient'?s)\s+"
+        r"(?:x-?ray|scan|image|radiograph|report|health|condition|lungs?|heart)\b"
+    ),
+    r"\bthe patient\b",
+]
+UNSAFE_OUTPUT_RE = re.compile(
+    "|".join(_HARD_UNSAFE_OUTPUT_PATTERNS), re.IGNORECASE
+)
+ATTRIBUTION_RE = re.compile("|".join(_ATTRIBUTION_PATTERNS), re.IGNORECASE)
+NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|cannot|can'?t|isn'?t|aren'?t|without|nor)\b", re.IGNORECASE
 )

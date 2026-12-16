@@ -1,0 +1,133 @@
+{
+  "date": "2026-12-11",
+  "machine": {
+    "cpu": "AMD Ryzen 5 PRO 5650U",
+    "cores": 6,
+    "logical_processors": 12,
+    "ram_gb": 15.3,
+    "gpu": "none used (CPU only)"
+  },
+  "query": {
+    "study_id": "CXR1311",
+    "question": "Do cases similar to this study also show cardiomegaly?",
+    "mode": "study_id (image arm + text arm)"
+  },
+  "method": "One warm-up query, then one measured query in the same process. Timings wrap pipeline stage functions with perf_counter. Single sample; LLM latency varies between calls.",
+  "production_default": {
+    "config": {
+      "confidence_mode": "heuristic",
+      "confidence_async": true,
+      "rerank_provider": "local",
+      "rerank_candidates": 160,
+      "generation_provider_in_this_run": "groq (Gemini call failed over)"
+    },
+    "seconds": {
+      "imports": 4.12,
+      "cold_query": 54.313,
+      "warm_query": 12.714
+    },
+    "warm_breakdown_seconds": {
+      "image_arm": 2.6139,
+      "image_rerank": 2.5224,
+      "text_arm": 2.1626,
+      "text_rerank": 1.8973,
+      "question_embedding": 0.2629,
+      "stats": 0.0001,
+      "context_build": 0.0002,
+      "generation": 7.9363,
+      "verification": 0.0002,
+      "confidence_submit": 0.0
+    },
+    "cold_breakdown_seconds": {
+      "corpus_load": 2.3837,
+      "image_arm": 10.5413,
+      "image_rerank_first_call_includes_model_load": 9.1952,
+      "text_arm": 7.8923,
+      "question_embedding_first_call_includes_encoder_load": 5.1007,
+      "generation": 33.4935,
+      "confidence_submit": 0.0
+    },
+    "result": {
+      "status": "answered",
+      "sections": {"image": 10, "text": 8},
+      "citations": 3,
+      "citation_validity": 1.0,
+      "numeric_claims": 4,
+      "numeric_ok": 4,
+      "confidence": {"score": 0.8788, "method": "heuristic"}
+    }
+  },
+  "async_ragas": {
+    "config": {
+      "confidence_mode": "ragas",
+      "confidence_async": true,
+      "rerank_provider": "local",
+      "confidence_provider": "groq",
+      "generation_provider_in_this_run": "gemini"
+    },
+    "seconds": {
+      "imports": 3.908,
+      "cold_query": 223.713,
+      "warm_answer": 34.623,
+      "warm_confidence_ready_after_answer": 48.888
+    },
+    "warm_answer_breakdown_seconds": {
+      "image_arm": 2.0945,
+      "text_arm": 1.8597,
+      "generation": 30.6661,
+      "verification": 0.0002,
+      "confidence_submit": 0.0015
+    },
+    "result": {
+      "status": "answered",
+      "sections": {"image": 10, "text": 8},
+      "citations": 3,
+      "citation_validity": 1.0,
+      "numeric_claims": 4,
+      "numeric_ok": 4,
+      "confidence_pending": {
+        "score": null,
+        "method": "ragas",
+        "status": "pending",
+        "heuristic": 0.8788
+      },
+      "confidence_final": {
+        "score": 0.5723,
+        "method": "ragas",
+        "components": {"faithfulness": 0.5, "answer_relevancy": 0.6446},
+        "heuristic": 0.8788
+      }
+    }
+  },
+  "live_api": {
+    "note": "End-to-end through uvicorn and POST /api/ask, models loaded at startup.",
+    "heuristic_default": {
+      "answer_seconds": 18.088,
+      "generator": "gemini",
+      "confidence": {"score": 0.8788, "method": "heuristic", "returned_inline": true}
+    },
+    "ragas_async": {
+      "answer_seconds": 20.807,
+      "generator": "gemini",
+      "confidence_pending": {"score": null, "method": "ragas", "status": "pending"},
+      "job_done_after_answer_seconds": 36,
+      "job_confidence": {
+        "score": 0.6575,
+        "method": "ragas",
+        "components": {"answer_relevancy": 0.6575},
+        "heuristic": 0.8788
+      },
+      "job_error": null,
+      "timeout_seconds_used": 30
+    }
+  },
+  "notes": [
+    "Production default is heuristic confidence: ~13 s warm (retrieval ~4.8 s, Gemini/Groq generation ~8 s, confidence ~0).",
+    "With RAG_CONFIDENCE_MODE=ragas and RAG_CONFIDENCE_ASYNC=true the answer returns while the judge runs; the score is polled from /api/ask/confidence/{job_id}.",
+    "Local cross-encoder reranking costs ~3.9 s per query over 304 candidate documents on CPU.",
+    "The first query in a process also pays model loading: cross-encoder ~9 s, text tower ~5 s, corpus ~2.4 s.",
+    "Each RAGAS judge run is bounded by RAG_CONFIDENCE_TIMEOUT_SECONDS (default 90); a timed-out metric is dropped and the heuristic is stored if none complete.",
+    "RAGAS, LangChain and the judge are imported only inside the background worker, so the heuristic path never loads them.",
+    "Single sample; LLM latency varies between calls."
+  ]
+}

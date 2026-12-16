@@ -72,7 +72,12 @@ def generate_gemini(question: str, context_text: str) -> str:
     from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=config.GEMINI_API_KEY)
+    client = genai.Client(
+        api_key=config.GEMINI_API_KEY,
+        http_options=types.HttpOptions(
+            timeout=config.LLM_REQUEST_TIMEOUT_SECONDS * 1000
+        ),
+    )
     response = client.models.generate_content(
         model=config.GEMINI_MODEL,
         contents=build_prompt(question, context_text),
@@ -97,7 +102,11 @@ def generate_groq(question: str, context_text: str) -> str:
     """
     from groq import Groq
 
-    client = Groq(api_key=config.GROQ_API_KEY)
+    client = Groq(
+        api_key=config.GROQ_API_KEY,
+        timeout=config.LLM_REQUEST_TIMEOUT_SECONDS,
+        max_retries=1,
+    )
     prompt = build_prompt(question, context_text)
 
     def complete(effort: str):
@@ -146,6 +155,106 @@ def generate_llm(question: str, context_text: str) -> tuple[str, str, str | None
     if not errors:
         raise RuntimeError("no LLM provider is configured")
     raise RuntimeError("all configured LLM providers failed: " + "; ".join(errors))
+
+
+def generate_gemini_stream(question: str, context_text: str):
+    """Yield Gemini answer text chunk by chunk."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(
+        api_key=config.GEMINI_API_KEY,
+        http_options=types.HttpOptions(
+            timeout=config.LLM_REQUEST_TIMEOUT_SECONDS * 1000
+        ),
+    )
+    stream = client.models.generate_content_stream(
+        model=config.GEMINI_MODEL,
+        contents=build_prompt(question, context_text),
+        config=types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=700,
+        ),
+    )
+    for chunk in stream:
+        text = getattr(chunk, "text", None) or ""
+        if text:
+            yield text
+
+
+def generate_groq_stream(question: str, context_text: str, effort: str | None = None):
+    """Yield Groq answer text chunk by chunk (reasoning hidden)."""
+    from groq import Groq
+
+    client = Groq(
+        api_key=config.GROQ_API_KEY,
+        timeout=config.LLM_REQUEST_TIMEOUT_SECONDS,
+        max_retries=1,
+    )
+    stream = client.chat.completions.create(
+        model=config.GROQ_MODEL,
+        messages=[{"role": "user", "content": build_prompt(question, context_text)}],
+        temperature=0.2,
+        max_completion_tokens=config.GROQ_MAX_COMPLETION_TOKENS,
+        reasoning_effort=effort or config.GROQ_REASONING_EFFORT,
+        reasoning_format=config.GROQ_REASONING_FORMAT,
+        stream=True,
+    )
+    for chunk in stream:
+        choices = getattr(chunk, "choices", None) or []
+        if not choices:
+            continue
+        delta = getattr(choices[0], "delta", None)
+        text = getattr(delta, "content", None) or ""
+        if text:
+            yield text
+
+
+def _chained(first: str, rest):
+    yield first
+    yield from rest
+
+
+def start_llm_stream(
+    question: str, context_text: str
+) -> tuple[str, str | None, object]:
+    """Start a streaming completion, prefetching the first chunk.
+
+    Returns ``(provider, fallback_from, chunks)``.  Errors before the first
+    chunk fall back to the next provider; a provider that yields nothing is
+    treated as a failure so the answer never hangs on an empty stream.
+    """
+    errors: list[str] = []
+    fallback_from: str | None = None
+
+    if gemini_available():
+        try:
+            iterator = generate_gemini_stream(question, context_text)
+            first = next(iterator)
+            return "gemini", None, _chained(first, iterator)
+        except Exception as exc:  # noqa: BLE001 - fall back before any output
+            errors.append(f"gemini: {exc}")
+            fallback_from = "gemini"
+
+    if groq_available():
+        for effort in (config.GROQ_REASONING_EFFORT, "none"):
+            try:
+                iterator = generate_groq_stream(
+                    question, context_text, effort=effort
+                )
+                first = next(iterator)
+                return "groq", fallback_from, _chained(first, iterator)
+            except StopIteration:
+                errors.append("groq: empty response")
+                continue
+            except Exception as exc:  # noqa: BLE001 - report the provider error
+                errors.append(f"groq: {exc}")
+                break
+
+    if not errors:
+        raise RuntimeError("no LLM provider is configured")
+    raise RuntimeError("all configured LLM providers failed: " + "; ".join(errors))
+
 
 
 _LABEL_IN_QUESTION_RE = None  # reserved for a future fuzzy matcher

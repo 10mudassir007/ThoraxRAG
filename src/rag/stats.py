@@ -95,18 +95,24 @@ def stats_from_dicts(payload: list[dict]) -> list[SectionStats]:
 
 
 class NumberLedger:
-    """Numeric values an answer may legitimately use."""
+    """Numeric values an answer may legitimately use.
+
+    Counts and corpus sizes are integers and must match exactly; only one-decimal
+    percentage rounding is tolerated, so a near-miss integer ("3.05") no longer
+    passes and an integer claim cannot be validated by a percentage value.
+    """
 
     def __init__(self, values: set[float]):
-        self.values = values
+        self.values = {float(value) for value in values}
+        self._integers = {value for value in self.values if value.is_integer()}
+        self._fractions = {value for value in self.values if not value.is_integer()}
 
     def allows(self, number: float) -> bool:
-        for value in self.values:
-            if abs(number - value) <= 1e-9:
-                return True
-            if abs(number - value) <= 0.051:  # one-decimal percentage rounding
-                return True
-        return False
+        number = float(number)
+        if number.is_integer():
+            return number in self._integers
+        # Only a fractional (percentage) value tolerates rounding.
+        return any(abs(number - value) <= 0.051 for value in self._fractions)
 
 
 def _add_stats(values: set[float], stats: SectionStats) -> None:
@@ -131,3 +137,28 @@ def build_ledgers(
         target = image_values if stats.section == "image" else text_values
         _add_stats(target, stats)
     return NumberLedger(image_values), NumberLedger(text_values), NumberLedger(shared)
+
+
+def build_label_ledgers(
+    sections: list[SectionStats], corpus: RagCorpus
+) -> dict[str, NumberLedger]:
+    """Per-label allowed values, unioned across the retrieved sections.
+
+    A sentence that names a single tracked label may only use that label's own
+    counts, percentages and base rates (plus the corpus-wide numbers), so a
+    number that belongs to a different label can no longer validate the claim.
+    Sentences that name no label, or several, fall back to the section ledgers.
+    """
+    shared = {float(corpus.n_studies), float(corpus.studies_total)}
+    by_label: dict[str, set[float]] = {}
+    for stats in sections:
+        for row in stats.rows:
+            values = by_label.setdefault(row.label, set(shared))
+            values.add(float(stats.n_cases))
+            values.add(float(row.count))
+            values.add(float(row.base_count))
+            values.add(round(row.fraction * 100.0, 1))
+            values.add(round(row.base_rate * 100.0, 1))
+            values.add(round(row.fraction, 3))
+            values.add(round(row.base_rate, 3))
+    return {label: NumberLedger(values) for label, values in by_label.items()}

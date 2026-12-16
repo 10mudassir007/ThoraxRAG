@@ -9,7 +9,11 @@ instead, so every answered response still carries a score.
 
 from __future__ import annotations
 
-from src.rag import config
+import json
+import time
+from datetime import datetime, timezone
+
+from src.rag import config, jobs
 from src.rag.context import stats_contexts
 from src.rag.generate import llm_available
 from src.rag.stats import SectionStats
@@ -91,6 +95,7 @@ def ragas_confidence(
     from ragas.embeddings.base import LangchainEmbeddingsWrapper
     from ragas.llms.base import LangchainLLMWrapper
     from ragas.metrics import answer_relevancy, faithfulness
+    from ragas.run_config import RunConfig
 
     from src.rag.embeddings import BiomedClipEmbeddings
     from src.rag.judge import make_judge
@@ -110,6 +115,9 @@ def ragas_confidence(
         embeddings=LangchainEmbeddingsWrapper(BiomedClipEmbeddings()),
         raise_exceptions=False,
         show_progress=False,
+        run_config=RunConfig(
+            timeout=config.RAG_CONFIDENCE_TIMEOUT_SECONDS, max_retries=1
+        ),
     )
     frame = result.to_pandas()
     components: dict[str, float] = {}
@@ -128,6 +136,51 @@ def ragas_confidence(
     }
 
 
+def _log_confidence_job(
+    job_id: str, confidence: dict[str, object], elapsed: float
+) -> None:
+    """Append the async result next to the answer's own log line."""
+    try:
+        config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "kind": "confidence",
+            "job_id": job_id,
+            "elapsed_seconds": round(elapsed, 3),
+            "confidence": confidence,
+        }
+        with config.RAG_LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        # Logging must never break a score.
+        pass
+
+
+def _ragas_job(
+    job_id: str,
+    question: str,
+    answer: str,
+    sections: dict[str, list[dict]],
+    heuristic: dict[str, object],
+    provider: str | None,
+    stats: list[SectionStats] | None,
+) -> dict[str, object]:
+    """Background worker: RAGAS score with the heuristic as fallback."""
+    started = time.perf_counter()
+    try:
+        result = ragas_confidence(
+            question, answer, sections, provider=provider, stats=stats
+        )
+        result["heuristic"] = heuristic["score"]
+    except Exception as exc:  # noqa: BLE001 - confidence must never break an answer
+        result = {
+            **heuristic,
+            "fallback_reason": f"RAGAS unavailable: {exc}",
+        }
+    _log_confidence_job(job_id, result, time.perf_counter() - started)
+    return result
+
+
 def score_confidence(
     question: str,
     answer: str,
@@ -136,13 +189,37 @@ def score_confidence(
     provider: str | None = None,
     stats: list[SectionStats] | None = None,
 ) -> dict[str, object] | None:
-    """Return a confidence object, or None when confidence is disabled."""
+    """Return a confidence object, or None when confidence is disabled.
+
+    With ``RAG_CONFIDENCE_MODE=ragas`` and ``RAG_CONFIDENCE_ASYNC`` (the
+    default) the judge runs on a background thread and a pending object with a
+    ``job_id`` is returned immediately; the client polls for the final score.
+    RAGAS is imported only inside that worker, never on the answer path.
+    """
     heuristic = heuristic_confidence(verification, sections)
     mode = config.RAG_CONFIDENCE_MODE
     if mode == "off":
         return None
     if mode == "heuristic" or not llm_available() or not answer:
         return heuristic
+    if config.RAG_CONFIDENCE_ASYNC:
+        job_id = jobs.submit(
+            lambda jid: _ragas_job(
+                jid, question, answer, sections, heuristic, provider, stats
+            )
+        )
+        if job_id is None:
+            heuristic["fallback_reason"] = (
+                "confidence pool saturated; heuristic score returned"
+            )
+            return heuristic
+        return {
+            "score": None,
+            "method": "ragas",
+            "status": "pending",
+            "job_id": job_id,
+            "heuristic": heuristic["score"],
+        }
     try:
         ragas = ragas_confidence(
             question, answer, sections, provider=provider, stats=stats

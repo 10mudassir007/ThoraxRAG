@@ -9,7 +9,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from src.rag.config import SIMILAR_CASE_RE
+from src.rag.config import (
+    ATTRIBUTION_RE,
+    NEGATION_RE,
+    SIMILAR_CASE_RE,
+    UNSAFE_OUTPUT_RE,
+)
 from src.rag.corpus import RagCorpus
 from src.rag.stats import NumberLedger
 
@@ -125,6 +130,37 @@ def _numbers(sentence_without_citations: str) -> list[float]:
     ]
 
 
+def _scoped_ledger(
+    sentence: str, label_values: dict[str, NumberLedger] | None
+) -> NumberLedger | None:
+    """The label-specific ledger when a sentence names exactly one finding."""
+    if not label_values:
+        return None
+    lowered = sentence.lower()
+    mentioned = [
+        label
+        for label in label_values
+        if re.search(rf"\b{re.escape(label.replace('_', ' '))}\b", lowered)
+    ]
+    if len(mentioned) == 1:
+        return label_values[mentioned[0]]
+    return None
+
+
+def unsafe_output_reason(sentence: str) -> str | None:
+    """Why a sentence must not be shown, or None.
+
+    Directives, dosing, and diagnosis/treatment/prognosis about the user or a
+    patient are always dropped.  Third-person attribution ("your X-ray", "the
+    patient") is dropped unless the sentence is a negation/disclaimer.
+    """
+    if UNSAFE_OUTPUT_RE.search(sentence):
+        return "unsafe content: advice, diagnosis or patient-specific claim"
+    if ATTRIBUTION_RE.search(sentence) and not NEGATION_RE.search(sentence):
+        return "unsafe content: refers to the user's or a patient's case"
+    return None
+
+
 def verify_answer(
     answer: str,
     *,
@@ -134,8 +170,14 @@ def verify_answer(
     shared_ledger: NumberLedger,
     has_image_arm: bool,
     corpus: RagCorpus,
+    label_values: dict[str, NumberLedger] | None = None,
 ) -> VerifyResult:
-    """Drop sentences with unknown citations or non-stat numbers."""
+    """Drop sentences with unsafe content, unknown citations, or stray numbers.
+
+    ``label_values`` optionally maps a tracked finding (underscore form) to the
+    numbers a sentence about that finding may use.  When a sentence names exactly
+    one such finding, its numbers must come from that finding's own ledger.
+    """
     result = VerifyResult(answer="")
     kept: list[str] = []
 
@@ -160,6 +202,7 @@ def verify_answer(
                 )
             )
         )
+        scoped_ledger = _scoped_ledger(sentence, label_values)
         bad_numbers = []
         claims_similar = bool(SIMILAR_CASE_RE.search(sentence)) and not bool(
             TEXT_SECTION_RE.search(sentence)
@@ -167,7 +210,9 @@ def verify_answer(
         if not has_image_arm and not IMAGE_CLAIM_RE.search(sentence):
             claims_similar = False
         for number in numbers:
-            if claims_similar:
+            if scoped_ledger is not None:
+                ok = scoped_ledger.allows(number)
+            elif claims_similar:
                 ok = has_image_arm and image_ledger.allows(number)
             else:
                 ok = (
@@ -184,6 +229,9 @@ def verify_answer(
             result.uncited_claims.append(sentence)
 
         reasons = []
+        unsafe = unsafe_output_reason(sentence)
+        if unsafe:
+            reasons.append(unsafe)
         if invalid:
             reasons.append(f"unknown citation(s): {', '.join(sorted(set(invalid)))}")
         if bad_numbers:
@@ -203,7 +251,8 @@ def verify_answer(
             kept.append(_normalise_citations(sentence))
 
     result.answer = " ".join(kept).strip()
-    result.citations = sorted(set(_citation_ids(answer)))
+    # Citations must describe the kept text, not the raw generation.
+    result.citations = sorted(set(_citation_ids(result.answer)))
     if not result.answer:
         result.status = "insufficient_evidence"
     return result

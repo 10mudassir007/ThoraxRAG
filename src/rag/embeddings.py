@@ -3,6 +3,10 @@
 RAGAS' answer-relevancy metric needs embeddings; reusing the text tower avoids
 downloading a second sentence-transformer and keeps the score in the same space
 as the retrieval text arm.
+
+This module requires the optional ``ragas`` extra (``langchain-core``) and is
+imported lazily by the RAGAS confidence path, so the default pipeline never needs
+it installed.
 """
 
 from __future__ import annotations

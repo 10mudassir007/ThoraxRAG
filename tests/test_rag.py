@@ -5,8 +5,7 @@ from __future__ import annotations
 import sys
 from types import SimpleNamespace
 
-from src.rag import config
-from src.rag import generate
+from src.rag import config, generate
 from src.rag.confidence import case_contexts, heuristic_confidence
 from src.rag.corpus import RagCorpus
 from src.rag.generate import generate_template
@@ -254,7 +253,7 @@ def test_groq_call_caps_tokens_and_lowers_reasoning(monkeypatch) -> None:
             return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
     class DummyGroq:
-        def __init__(self, api_key):
+        def __init__(self, api_key, **kwargs):
             self.api_key = api_key
             self.chat = SimpleNamespace(completions=DummyCompletions())
 
@@ -284,7 +283,7 @@ def test_groq_retries_without_reasoning_when_content_is_empty(monkeypatch) -> No
             )
 
     class DummyGroq:
-        def __init__(self, api_key):
+        def __init__(self, api_key, **kwargs):
             self.chat = SimpleNamespace(completions=DummyCompletions())
 
     monkeypatch.setitem(sys.modules, "groq", SimpleNamespace(Groq=DummyGroq))
@@ -313,6 +312,152 @@ def test_heuristic_confidence_is_bounded() -> None:
     assert confidence["method"] == "heuristic"
     assert "citation_validity" in confidence["components"]
     assert "retrieval_strength" in confidence["components"]
+
+
+def test_confidence_default_is_heuristic_and_env_switchable(monkeypatch) -> None:
+    import importlib
+
+    from src.rag import config as course_config
+
+    monkeypatch.delenv("RAG_CONFIDENCE_MODE", raising=False)
+    reloaded = importlib.reload(course_config)
+    try:
+        assert reloaded.RAG_CONFIDENCE_MODE == "heuristic"
+        monkeypatch.setenv("RAG_CONFIDENCE_MODE", "ragas")
+        assert importlib.reload(course_config).RAG_CONFIDENCE_MODE == "ragas"
+    finally:
+        monkeypatch.delenv("RAG_CONFIDENCE_MODE", raising=False)
+        importlib.reload(course_config)
+
+
+def _confidence_sections() -> dict[str, list[dict]]:
+    return {
+        "image": [
+            {
+                "study_id": "CXR1",
+                "score": 0.8,
+                "labels": ["cardiomegaly"],
+                "findings": "Heart size normal.",
+                "impression": "No cardiomegaly.",
+            }
+        ]
+    }
+
+
+def test_heuristic_mode_skips_background_job(monkeypatch) -> None:
+    from src.rag import confidence
+
+    monkeypatch.setattr(confidence.config, "RAG_CONFIDENCE_MODE", "heuristic")
+    monkeypatch.setattr(confidence.config, "RAG_CONFIDENCE_ASYNC", True)
+    submitted: list[object] = []
+    monkeypatch.setattr(
+        confidence.jobs, "submit", lambda fn: submitted.append(fn) or "job"
+    )
+    verification = _verify("One of 10 cases shows cardiomegaly [CXR1].")
+    result = confidence.score_confidence(
+        "Do similar cases show cardiomegaly?",
+        "One of 10 cases shows cardiomegaly [CXR1].",
+        _confidence_sections(),
+        verification,
+    )
+    assert result is not None
+    assert result["method"] == "heuristic"
+    assert "job_id" not in result
+    assert submitted == []
+
+
+def test_async_ragas_confidence_returns_pending_then_completes(monkeypatch) -> None:
+    import time
+
+    from src.rag import confidence, jobs
+
+    monkeypatch.setattr(confidence.config, "RAG_CONFIDENCE_MODE", "ragas")
+    monkeypatch.setattr(confidence.config, "RAG_CONFIDENCE_ASYNC", True)
+    monkeypatch.setattr(confidence, "llm_available", lambda: True)
+    monkeypatch.setattr(
+        confidence,
+        "ragas_confidence",
+        lambda *args, **kwargs: {
+            "score": 0.5,
+            "method": "ragas",
+            "components": {"faithfulness": 0.5},
+        },
+    )
+    monkeypatch.setattr(confidence, "_log_confidence_job", lambda *args: None)
+
+    verification = _verify("One of 10 cases shows cardiomegaly [CXR1].")
+    pending = confidence.score_confidence(
+        "Do similar cases show cardiomegaly?",
+        "One of 10 cases shows cardiomegaly [CXR1].",
+        _confidence_sections(),
+        verification,
+    )
+    assert pending is not None
+    assert pending["status"] == "pending"
+    assert pending["score"] is None
+    job_id = pending["job_id"]
+
+    deadline = time.time() + 5
+    job = None
+    while time.time() < deadline:
+        job = jobs.get(job_id)
+        assert job is not None
+        if job["status"] != "pending":
+            break
+        time.sleep(0.01)
+    assert job is not None
+    assert job["status"] == "done"
+    assert job["confidence"]["score"] == 0.5
+    assert job["confidence"]["heuristic"] == pending["heuristic"]
+
+
+def test_ragas_confidence_can_run_inline(monkeypatch) -> None:
+    from src.rag import confidence
+
+    monkeypatch.setattr(confidence.config, "RAG_CONFIDENCE_MODE", "ragas")
+    monkeypatch.setattr(confidence.config, "RAG_CONFIDENCE_ASYNC", False)
+    monkeypatch.setattr(confidence, "llm_available", lambda: True)
+    monkeypatch.setattr(
+        confidence,
+        "ragas_confidence",
+        lambda *args, **kwargs: {
+            "score": 0.7,
+            "method": "ragas",
+            "components": {"faithfulness": 0.7},
+        },
+    )
+    verification = _verify("One of 10 cases shows cardiomegaly [CXR1].")
+    result = confidence.score_confidence(
+        "Do similar cases show cardiomegaly?",
+        "One of 10 cases shows cardiomegaly [CXR1].",
+        _confidence_sections(),
+        verification,
+    )
+    assert result is not None
+    assert result["score"] == 0.7
+    assert "job_id" not in result
+
+
+def test_background_job_records_failure() -> None:
+    import time
+
+    from src.rag import jobs
+
+    def boom(_job_id: str) -> dict[str, object]:
+        raise RuntimeError("judge unavailable")
+
+    job_id = jobs.submit(boom)
+    deadline = time.time() + 5
+    job = None
+    while time.time() < deadline:
+        job = jobs.get(job_id)
+        assert job is not None
+        if job["status"] != "pending":
+            break
+        time.sleep(0.01)
+    assert job is not None
+    assert job["status"] == "error"
+    assert "judge unavailable" in str(job["error"])
 
 
 def test_case_contexts_include_labels_and_report() -> None:
@@ -433,3 +578,222 @@ def test_text_arm_rerank_text_omits_labels() -> None:
     }
     assert "cardiomegaly" in retrieval._report_text(case)
     assert "cardiomegaly" not in retrieval._report_text(case, include_labels=False)
+
+
+def _stream_events(monkeypatch, chunks: list[str]) -> list[dict]:
+    """Run ``ask_stream`` with retrieval, the LLM and confidence stubbed out."""
+    from src.rag import pipeline
+
+    def fake_prepare(question: str, **_kwargs) -> pipeline._Prepared:
+        result = pipeline._base_result(question, CORPUS)
+        return pipeline._Prepared(result, {}, [], False)
+
+    monkeypatch.setattr(pipeline, "_prepare", fake_prepare)
+    monkeypatch.setattr(
+        pipeline, "start_llm_stream", lambda _q, _c: ("gemini", None, iter(chunks))
+    )
+    monkeypatch.setattr(pipeline, "_verifier", lambda _s, _st, _c: _verify)
+    monkeypatch.setattr(
+        pipeline, "score_confidence", lambda *a, **k: {"score": 0.0, "method": "test"}
+    )
+    return list(pipeline.ask_stream("Do similar cases show cardiomegaly?"))
+
+
+def test_complete_sentence_cut_ignores_decimal_points() -> None:
+    from src.rag.pipeline import _complete_sentence_cut
+
+    assert _complete_sentence_cut("no terminator yet") is None
+    assert _complete_sentence_cut("Total 21.6% of cases.") is None
+    text = "Total 21.6% of cases. Next"
+    assert text[_complete_sentence_cut(text):] == " Next"
+
+
+def test_ask_stream_tokens_reproduce_the_final_answer(monkeypatch) -> None:
+    chunks = [
+        "Cases showing cardiomegaly ",
+        "include [CXR1]. ",
+        "Another case ",
+        "is [CXR2].",
+    ]
+    events = _stream_events(monkeypatch, chunks)
+
+    assert events[0]["type"] == "sections"
+    assert events[1]["type"] == "start"
+    assert events[-1]["type"] == "final"
+    assert events[-1]["result"]["status"] == "answered"
+
+    tokens = "".join(event["text"] for event in events if event["type"] == "token")
+    assert tokens == events[-1]["result"]["answer"]
+    assert tokens == "Cases showing cardiomegaly include [CXR1]. Another case is [CXR2]."
+
+
+def test_ask_stream_never_emits_a_dropped_sentence(monkeypatch) -> None:
+    chunks = [
+        "Good case [CXR1]. ",
+        "Bad 7 of 10 cases [CXR1]. ",
+        "Also fine [CXR2].",
+    ]
+    events = _stream_events(monkeypatch, chunks)
+
+    tokens = "".join(event["text"] for event in events if event["type"] == "token")
+    assert "Bad 7 of 10" not in tokens
+    assert tokens == events[-1]["result"]["answer"]
+    assert events[-1]["result"]["answer"] == "Good case [CXR1]. Also fine [CXR2]."
+
+
+def test_unsafe_output_advice_is_dropped() -> None:
+    result = _verify("You should take aspirin daily [CXR1].")
+    assert result.answer == ""
+    assert result.status == "insufficient_evidence"
+    assert any("unsafe content" in issue for issue in result.issues)
+
+
+def test_unsafe_output_patient_attribution_is_dropped() -> None:
+    result = _verify("The patient has cardiomegaly [CXR1].")
+    assert result.answer == ""
+
+
+def test_unsafe_output_allows_negated_disclaimer() -> None:
+    result = _verify("This is not your X-ray [CXR1].")
+    assert result.answer == "This is not your X-ray [CXR1]."
+
+
+def test_citations_come_only_from_kept_text() -> None:
+    result = _verify(
+        "Cases show cardiomegaly [CXR1]. You should take aspirin [CXR2]."
+    )
+    assert result.answer == "Cases show cardiomegaly [CXR1]."
+    assert result.citations == ["CXR1"]
+
+
+def test_integer_counts_must_match_exactly() -> None:
+    from src.rag.stats import NumberLedger
+
+    ledger = NumberLedger({1.0, 2.0, 10.0})
+    assert ledger.allows(10.0)
+    assert not ledger.allows(10.05)  # no tolerance on integer claims
+    assert not ledger.allows(7.0)
+
+
+def _scoped_corpus():
+    from src.rag.corpus import RagCorpus
+
+    return RagCorpus(
+        studies={},
+        label_names=("alpha_label", "beta_label"),
+        base_counts={"alpha_label": 4, "beta_label": 9},
+        n_studies=100,
+        studies_total=100,
+        studies_without_images=0,
+    )
+
+
+def test_label_scoped_numbers_reject_other_labels_count() -> None:
+    from src.rag.stats import build_label_ledgers, build_ledgers, section_stats
+    from src.rag.verify import verify_answer
+
+    corpus = _scoped_corpus()
+    cases = [{"study_id": f"CXR{index}", "labels": ["beta_label"]} for index in range(7)]
+    cases += [{"study_id": f"CXR1{index}", "labels": ["alpha_label"]} for index in range(3)]
+    stats = [section_stats("image", cases, corpus)]
+    image_ledger, text_ledger, shared = build_ledgers(stats, corpus)
+    label_values = build_label_ledgers(stats, corpus)
+    sentence = "7 of 10 report-matched cases mention alpha label [CXR10]."
+
+    unscoped = verify_answer(
+        sentence,
+        allowed_ids={case["study_id"] for case in cases},
+        image_ledger=image_ledger,
+        text_ledger=text_ledger,
+        shared_ledger=shared,
+        has_image_arm=True,
+        corpus=corpus,
+    )
+    # Without scoping, 7 is beta's count, so the claim slips through.
+    assert unscoped.answer == sentence
+
+    scoped = verify_answer(
+        sentence,
+        allowed_ids={case["study_id"] for case in cases},
+        image_ledger=image_ledger,
+        text_ledger=text_ledger,
+        shared_ledger=shared,
+        has_image_arm=True,
+        corpus=corpus,
+        label_values=label_values,
+    )
+    assert scoped.answer == ""
+    assert any("not in computed stats" in issue for issue in scoped.issues)
+
+
+def test_confidence_pool_saturates(monkeypatch) -> None:
+    import threading
+
+    from src.rag import jobs
+
+    monkeypatch.setattr(jobs, "_WORKERS", None)
+    monkeypatch.setattr(jobs, "_JOBS", {})
+    monkeypatch.setattr(jobs.config, "RAG_CONFIDENCE_MAX_WORKERS", 1)
+    monkeypatch.setattr(jobs.config, "RAG_CONFIDENCE_MAX_JOBS", 1)
+    release = threading.Event()
+
+    def slow(_job_id: str) -> dict[str, object]:
+        release.wait(timeout=5)
+        return {}
+
+    try:
+        assert jobs.submit(slow) is not None
+        assert jobs.submit(slow) is None  # pool full; caller falls back to heuristic
+    finally:
+        release.set()
+
+
+def test_ask_stream_never_emits_unsafe_sentences(monkeypatch) -> None:
+    chunks = [
+        "Cases show atelectasis [CXR1]. ",
+        "You should take aspirin. ",
+        "No further claims [CXR2].",
+    ]
+    events = _stream_events(monkeypatch, chunks)
+
+    tokens = "".join(event["text"] for event in events if event["type"] == "token")
+    assert "aspirin" not in tokens
+    assert tokens == events[-1]["result"]["answer"]
+
+
+def test_template_answer_passes_scoped_verification() -> None:
+    """The offline template answer keeps every number under the tightened rules."""
+    from src.rag.generate import generate_template
+    from src.rag.stats import build_label_ledgers, build_ledgers, section_stats
+    from src.rag.verify import verify_answer
+
+    sections = {
+        "image": [
+            {"study_id": "CXR1", "score": 0.9, "labels": ["cardiomegaly"]},
+            {"study_id": "CXR2", "score": 0.8, "labels": ["atelectasis"]},
+            {"study_id": "CXR3", "score": 0.7, "labels": []},
+        ],
+        "text": [
+            {"study_id": "CXR1", "score": 0.5, "labels": ["cardiomegaly"]},
+            {"study_id": "CXR4", "score": 0.4, "labels": ["atelectasis"]},
+        ],
+    }
+    stats = [section_stats(name, cases, CORPUS) for name, cases in sections.items()]
+    answer = generate_template(
+        "Do similar cases show cardiomegaly?", sections, stats, CORPUS
+    )
+    image_ledger, text_ledger, shared = build_ledgers(stats, CORPUS)
+    verification = verify_answer(
+        answer,
+        allowed_ids={"CXR1", "CXR2", "CXR3", "CXR4"},
+        image_ledger=image_ledger,
+        text_ledger=text_ledger,
+        shared_ledger=shared,
+        has_image_arm=True,
+        corpus=CORPUS,
+        label_values=build_label_ledgers(stats, CORPUS),
+    )
+    assert verification.dropped_sentences == []
+    assert verification.numeric_claims > 0
+    assert verification.numeric_ok == verification.numeric_claims
+    assert verification.answer
