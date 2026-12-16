@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # The unit + API suite never loads the ML stack (torch, open_clip,
+      # sentence-transformers, transformers); those are only needed to run the
+      # embedding, index and evaluation pipelines.  Keeping them out makes CI
+      # fast and reliable while still covering the runtime code.
+      - name: Install lint and test dependencies
+        run: |
+          uv pip install --system \
+            pytest ruff numpy pandas pyarrow "scikit-learn==1.8.0" joblib \
+            qdrant-client tqdm python-dotenv pillow fastapi python-multipart httpx
+
+      - name: Lint
+        run: ruff check .
+
+      # Unit, API and in-process E2E tests (tests/test_e2e.py drives the real
+      # FastAPI app over HTTP with stubbed heavy components, so the ML stack is
+      # still not required).
+      - name: Test
+        run: python -m pytest -q
+
+  proxy-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Tests the Vercel BFF proxy's allow-list, server-side key injection,
+      # request-id forwarding, error mapping and SSE pass-through against a
+      # local mock upstream.
+      - name: Test proxy
+        run: node --test tests/proxy.test.mjs
