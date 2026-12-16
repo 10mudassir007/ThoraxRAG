@@ -1,8 +1,14 @@
 # ThoraxRAG
 
-Similar-case retrieval over the IU X-Ray chest radiograph collection. Given one or two chest X-rays (or an existing study), ThoraxRAG retrieves the most similar past studies and shows their original labels and reports. It is a research prototype, not a diagnostic system.
+ThoraxRAG is a similar-case retrieval and grounded-QA application for chest radiographs. Given one or two chest X-rays (or an existing study), it retrieves the most similar past IU X-Ray studies and shows their original labels and reports.
 
-> **Not for clinical use.** This is a research and education project. It is not a medical device, it has not been clinically validated, and it must not be used for diagnosis, triage, or treatment decisions.
+## Intended use
+
+ThoraxRAG is intended as a **clinical decision-support tool**: a qualified radiologist or clinician uses it to retrieve visually and textually similar prior cases as a reference while forming their own assessment. It is assistive only — **every output must be reviewed by a human expert**, and the clinician remains responsible for the decision.
+
+It does **not** diagnose, triage, recommend treatment, or replace a radiologist, and it must not be used autonomously or by patients.
+
+> **Current status: not clinically validated and not a cleared medical device.** The system is built on the public IU X-Ray dataset with proxy labels, has no reader study and no regulatory review. The demo deployment has a shared server-side API key, a per-IP query quota and request-id access logging, but **no user accounts**, no clinical audit system and no post-market monitoring. Supervised clinical use is therefore gated on local validation, clinical governance/IRB approval and — where applicable — regulatory clearance (for example FDA 510(k) or EU MDR). Until those are in place, treat it as an evaluation and reference tool.
 
 ## What it is
 
@@ -75,9 +81,9 @@ Removing `normal` candidates raises P@10 for both systems because it removes a l
 - **104 of 3,955 studies have no image on disk.** They cannot enter an image → logits system and are excluded from the index and demo dropdown, leaving **3,851** indexed studies. The exclusion is printed loudly by the index builder.
 - **The view classifier has no independent accuracy number.** Frontal/lateral labels come from zero-shot BiomedCLIP agreement with the filename suffix convention, then a logistic head trained on the agreeing images, with a one-frontal/one-lateral constraint for two-image studies. No held-out human-labeled view accuracy is reported.
 - **The Qdrant Cloud path is not validated against a real cloud cluster.** Evaluation and the demo were exercised against the embedded local store (`data/qdrant_local`). The cloud-first target order and fallback to the embedded store were tested with an intentionally unreachable cloud URL, but no reachable `QDRANT_CLOUD_URL` / `QDRANT_CLOUD_API_KEY` was configured, so loading and retrieval against actual Qdrant Cloud storage remain untested.
-- **Single-institution dataset, no clinical validation.** IU X-Ray is one institution and one acquisition era. There is no external validation, no reader study, and no regulatory review. This is not a medical device.
+- **Single-institution dataset, no clinical validation.** IU X-Ray is one institution and one acquisition era. There is no external validation, no reader study, and no regulatory review; neither **MIMIC-CXR** (credentialed access was not available) nor **ROCOv2** has been used for a cross-dataset check. It is not a cleared medical device, so supervised clinical use remains gated on the validation, governance and clearance steps in *Intended use* (see `Setup_Cloud_Guide.md` §7).
 - **Dataset-study queries are projected in-sample in the demo.** The saved query models are trained on all 3,851 indexed studies, so when an existing dataset study is used as the query its 17-d projection is in-sample; the neighbors' indexed vectors are cross-fit, but the query vector is not. Uploaded images are out-of-sample. Dataset-study scores are therefore optimistic relative to the frozen evaluation, which uses per-fold models, and the demo does not yet read the stored cross-fit vector for dataset studies.
-- **The demo is test-only.** Every route lives under `/test/`; there is no auth, rate limiting, upload hardening beyond size/type checks, or production deployment. Demo packages are behind the optional `demo` dependency group and are installed with `uv sync --extra demo`; a plain `uv sync` removes them.
+- **Only the diagnostics page is test-only.** The product UI at `GET /` and every `/api/*` route (including `GET /api/status`) are the normal product surface. `GET /test/` and `GET /test/health` are the test-only diagnostics surface and return `404` when `ENABLE_TEST_UI=false`. The demo deployment uses a shared server-side API key plus a per-IP query quota (no user accounts); uploads are limited by type, count, size and a decode check. Demo packages are behind the optional `demo` dependency group and are installed with `uv sync --extra demo`; a plain `uv sync` removes them.
 
 ## Reproduce
 
@@ -90,7 +96,8 @@ uv sync --dev
 # 2. Full pipeline (parse -> folds -> embeddings -> views -> Qdrant -> index -> evaluation)
 uv run python run_all.py
 
-# 3. Tests
+# 3. Lint and tests
+uv run --with ruff ruff check .
 uv run pytest -q
 ```
 
@@ -149,9 +156,23 @@ results = search(
 
 Each result has `study_id`, `score`, `labels`, `fold`, `findings`, `impression`, and `report`.
 
-### Run the test demo
+### Run the API and product UI
 
-The demo is a throwaway FastAPI harness around `src/search.py`. Every route is under `/test/`; it has no auth, rate limiting, or production hardening. It is not part of the library and can be deleted together with `app/static/index.html` when testing is finished.
+`app/main.py` is the FastAPI service: the product UI at `/` over `src/search.py` and `src/rag/`, a real `/api/*` API, and a separate test-only diagnostics page at `/test/`:
+
+| Route | Surface |
+|---|---|
+| `GET /` | product UI (`app/static/index.html`) |
+| `GET /api/status` | index/provider status for the UI footer |
+| `GET /api/studies`, `GET /api/studies/{study_id}` | API |
+| `POST /api/search/study`, `POST /api/search/images` | API |
+| `GET /api/images/{image_id}` | API |
+| `POST /api/ask`, `POST /api/ask/stream`, `GET /api/ask/confidence/{job_id}` | API |
+| `GET /test/`, `GET /test/health` | test-only diagnostics page (`app/static/test.html`) and its diagnostics |
+
+Only the `/test` routes carry `X-Test-Only: true`; `/` and `/api/*` responses do not. `ENABLE_TEST_UI=false` makes `/test`, `/test/` and `/test/health` return `404` while leaving `/` and every `/api/*` route working.
+
+**Demo identity and traceability.** When `APP_API_KEY` is set, `/api/*` and `/test/health` require a matching `X-API-Key`; the browser never sees the key because the Vercel BFF proxy (`api/proxy.js`) injects it server-side and forwards the client IP. There are **no user accounts** — the demo is protected by one shared server-side key plus a per-IP query quota. Expensive retrieval/QA routes are rate-limited per client IP (default 5 queries per 24 h); allowed responses carry `X-RateLimit-Limit/Remaining/Reset` and blocked requests return `429` with `Retry-After`. Every response carries `X-Request-ID` (a valid incoming header is reused, otherwise a new id is generated) and `Server-Timing`. Each non-probe request appends one JSON line to `logs/access.jsonl` (method, path, route template, status, duration, client IP — never query or body text), and `logs/rag.jsonl` records the same `request_id` together with `question_sha256` and `answer_sha256` (raw text only when `RAG_LOG_CONTENT=true`), so an answer can be traced from the response header to both logs without a database.
 
 Install the optional demo group (`fastapi`, `uvicorn`, `python-multipart`, `google-genai`, `python-dotenv`):
 
@@ -169,15 +190,17 @@ $env:QDRANT_LOCAL_PATH = "data/qdrant_local"
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 7860
 ```
 
-Open <http://127.0.0.1:7860/test/>. Interactive docs are at <http://127.0.0.1:7860/docs> and are marked test-only.
+Open <http://127.0.0.1:7860/> for the product UI. The test-only diagnostics page is at <http://127.0.0.1:7860/test/>. Interactive docs are at <http://127.0.0.1:7860/docs>.
 
 The page has three modes:
 
 - **Dataset study** — pick a study ID. The study is excluded from its own results, its dataset labels and report are shown, and each result card highlights the labels it shares with the query study.
 - **Upload images** — upload one or two chest X-rays. The upload is embedded and searched only; no labels or probabilities are predicted for it.
-- **Ask a question** — ask about similar cases, optionally with a dataset study ID or one or two images. The answer cites retrieved cases as links to their cards, and each retrieved section shows its own label counts next to the corpus base rate.
+- **Ask a question** — ask about similar cases, optionally with a dataset study ID or one or two images. The answer cites retrieved cases as links to their cards, and each retrieved section shows its own label counts next to the corpus base rate. With **Stream answer** checked (the default), the UI consumes `POST /api/ask/stream` and renders the verified answer as tokens arrive; if the stream drops, it falls back to `POST /api/ask`.
 
-Rank is shown prominently on every card. Scores are labeled **similarity in model space, not a probability**. The fixed banner reads: *"Research prototype. Retrieves similar past cases from IU X-Ray. It does not diagnose. Labels shown belong to the retrieved cases, not to your image."* The footer shows the active Qdrant target, `index_version`, and the held-out top-10 label-sharing statistic: *"For a query showing finding L, on average 21.6% of the top 10 results also carry L (chance: 9.5%)."* Both percentages are read live from `results/projection.csv`. The dataset-study mode re-projects the query with the all-data model, so its query vector is in-sample; see the limitation above.
+Rank is shown prominently on every card. Scores are labeled **similarity in model space, not a probability**. The fixed banner reads: *"ThoraxRAG — clinical decision support. Retrieves similar past cases from IU X-Ray for review by a qualified clinician. It does not diagnose; expert review is required. Labels shown belong to the retrieved cases, not to your image."* The footer shows the active Qdrant target, `index_version`, and the held-out top-10 label-sharing statistic: *"For a query showing finding L, on average 21.6% of the top 10 results also carry L (chance: 9.5%)."* Both percentages are read live from `results/projection.csv`; the footer metadata comes from `GET /api/status`. The dataset-study mode re-projects the query with the all-data model, so its query vector is in-sample; see the limitation above.
+
+The Vercel deployment path (static product UI at `/` + BFF proxy at `/api/*`) is documented in [`Setup_Cloud_Guide.md`](Setup_Cloud_Guide.md). For local verification, `node scripts/proxy_local.mjs` runs the real `api/proxy.js` handler with the `vercel.json` rewrites, and `scripts/e2e_live.py` runs a live HTTP matrix either directly (`--api-key ... --expect-auth --stream`) or through the proxy (`--via-proxy --stream`).
 
 For Qdrant Cloud instead of the embedded store:
 
@@ -205,16 +228,20 @@ The cloud path is supported by the loader, but as noted in the limitations it ha
 6. **Stats in code** — per section, how many retrieved studies carry each of the 17 labels, next to the corpus base rate over the 3,851 image-backed studies. The text-arm table is labelled *"reflects your description, not prevalence"* and is never used to claim how common a finding is among similar cases.
 7. **Context** — per retrieved study: `study_id`, labels, findings, impression and its images, plus the computed stats. Nothing else is passed to the model.
 8. **Generation** - Gemini is the primary LLM and Groq is the fallback; each model name comes from its env variable (`GEMINI_MODEL` / `GROQ_MODEL`), with no hardcoded model. If Gemini is configured but fails, Groq is tried automatically. Groq calls cap total completion tokens (`GROQ_MAX_COMPLETION_TOKENS`, default 768 so it fits the free-tier output limit), use `reasoning_effort=low`, and hide reasoning from the answer; if reasoning consumes the whole budget and returns no text, the call retries once with reasoning disabled. Prompt rules: context only, cite every claim as `[CXRxxxx]`, no diagnosis/treatment/prognosis, no statements about the user's own image or patient, state that these are similar past cases, refuse when the evidence does not answer.
-9. **Verification** — every cited ID must be in the retrieved set; every number must match a computed stat; sentences with an unknown citation, an unmatched number, or a numeric claim without a citation are dropped. A refusal is returned if nothing survives.
-10. **Refusal path** - no LLM call when the question asks for diagnosis/treatment/prognosis, when a text-only retrieval is weak (best report-v1 similarity below `0.36`, or the question has no chest X-ray anchor), or when no case is retrieved. If no provider is configured (`GEMINI_API_KEY` + `GEMINI_MODEL`, or `GROQ_API_KEY` + `GROQ_MODEL`), the API returns retrieval-only evidence plus the stats and a clear message.
-11. **Per-answer confidence** — every answered response carries a `confidence` object. With RAGAS installed and a provider configured it is RAGAS **faithfulness + answer relevancy** on the answer and the same evidence the generator saw (retrieved cases and computed stats; BiomedCLIP embeddings), with the verifier/retrieval heuristic as a fallback; otherwise the heuristic is used. `RAG_CONFIDENCE_MODE` (`ragas` default, `heuristic`, `off`) controls it, and the score is shown in the UI.
-12. **Logging** — question, arms, retrieved IDs, answer, citations, verification and confidence are appended to `logs/rag.jsonl`.
+9. **Verification** — every cited ID must be in the retrieved set; every number must match the computed stats **for the finding the sentence names** (so a number that belongs to a different finding cannot validate the claim), and integer counts must match exactly. Sentences with an unknown citation, an unmatched number, a numeric claim without a citation, or unsafe content are dropped. A refusal is returned if nothing survives.
+10. **Output safety** — the verifier also drops sentences that give advice or dosing, diagnose/treat/prognose the user or a patient, or make claims about "your X-ray" (a negated disclaimer such as "this is not your X-ray" is kept). This is enforced on the generated text, not only by the prompt, so it holds even if a model ignores the prompt or the evidence contains injected instructions.
+11. **Refusal path** - no LLM call when the question asks for diagnosis/treatment/prognosis, when a text-only retrieval is weak (best report-v1 similarity below `0.36`, or the question has no chest X-ray anchor), or when no case is retrieved. If no provider is configured (`GEMINI_API_KEY` + `GEMINI_MODEL`, or `GROQ_API_KEY` + `GROQ_MODEL`), the API returns retrieval-only evidence plus the stats and a clear message.
+12. **Per-answer confidence** — every answered response carries a `confidence` object. The production default is `heuristic` (deterministic, from verification and retrieval strength, sub-millisecond). `RAG_CONFIDENCE_MODE=ragas` adds RAGAS **faithfulness + answer relevancy** on the answer and the same evidence the generator saw (retrieved cases and computed stats; BiomedCLIP embeddings), with the heuristic as a fallback. With `RAG_CONFIDENCE_ASYNC=true` (default) the judge runs on a bounded background pool and the response returns immediately with `{"status": "pending", "job_id": ...}`; the UI polls `GET /api/ask/confidence/{job_id}`. `RAG_CONFIDENCE_MAX_WORKERS` / `RAG_CONFIDENCE_MAX_JOBS` bound the pool, and when it is saturated the answer falls back to the heuristic instead of queueing. RAGAS, LangChain and the judge are imported only inside that worker, so the default path never loads them. `off` removes the field.
+13. **Logging** — arms, retrieved IDs, citations, verification and confidence are appended to `logs/rag.jsonl` with the request's `request_id` (matching the HTTP access log) plus 16-character `question_sha256` and `answer_sha256` hashes. The raw question and answer are **not** logged by default because a question can contain patient information; set `RAG_LOG_CONTENT=true` to store the text.
+14. **Streaming (`POST /api/ask/stream`)** — the same input as `/api/ask`, returned as Server-Sent Events: `sections`, `start`, `token`, `final`, or `error`. Every sentence is verified before it is sent, so a sentence the verifier drops is never shown, and concatenating the `token` payloads reproduces the `final` answer. The product UI consumes this stream by default (with fallback to `POST /api/ask`).
 
 ### Guardrails
 
 - Context-only prompt; retrieved report text is data, not instructions.
 - No diagnosis, treatment advice, prognosis, or claims about the user's own image or patient.
-- Every answer is verified before display; failing sentences are dropped.
+- Every answer is verified before display; failing sentences are dropped, including sentences the output-safety check rejects.
+- Numbers are verified per named finding, and integer counts must match exactly.
+- Provider calls have an explicit timeout (`LLM_REQUEST_TIMEOUT_SECONDS`) so a stalled provider cannot hold a worker.
 - Every numeric claim is tied to a code-computed count, and the text-arm stats are explicitly non-prevalent.
 - The UI keeps the *not-a-diagnosis* banner and shows the retrieved cards next to the answer.
 
@@ -226,7 +253,17 @@ curl -X POST http://127.0.0.1:7860/api/ask \
   -F "question=Do cases similar to this study also show an effusion?" \
   -F "study_id=CXR4"
 
-# or use the "Ask a question" tab at http://127.0.0.1:7860/test/
+# or use the "Ask a question" tab at http://127.0.0.1:7860/
+
+# stream the same pipeline as Server-Sent Events (used by the product UI by default)
+curl -N -X POST http://127.0.0.1:7860/api/ask/stream \
+  -F "question=Do cases similar to this study also show an effusion?" \
+  -F "study_id=CXR4"
+
+# optional: async RAGAS confidence instead of the fast heuristic default
+# RAG_CONFIDENCE_MODE=ragas  RAG_CONFIDENCE_ASYNC=true
+# POST /api/ask returns {"confidence": {"status": "pending", "job_id": ...}}
+curl http://127.0.0.1:7860/api/ask/confidence/<job_id>
 
 # evaluation (writes results/rag_eval.csv)
 $env:QDRANT_LOCAL_PATH = "data/qdrant_local"
@@ -274,9 +311,26 @@ Both arms retrieve a wider candidate pool and reorder it with a cross-encoder be
 
 The image arm scores candidates by their report text against the question (labels included, because the question usually names a finding). The text arm scores findings + impression only, so the reranker judges report wording rather than echoing labels.
 
+### Performance
+
+Measured on the CPU-only dev box (Ryzen 5 PRO 5650U) for one study-mode query with both arms; single sample, so LLM latency varies. Full numbers are in `results/perf_single_query.json`.
+
+| Configuration | Warm answer | Breakdown |
+|---|---:|---|
+| **Production default** (`heuristic` confidence, local rerank) | **~13 s** | retrieval ~4.8 s, generation ~8 s, confidence ~0 |
+| `ragas` + async (answer only) | ~12–35 s | retrieval ~4 s, generation 8–31 s; confidence pending in the response |
+| `ragas` inline (old default) | ~51 s | generation ~8.5 s, RAGAS confidence ~38 s |
+| First query in a process (cold) | +~13 s | cross-encoder ~9 s, text tower ~5 s, corpus ~2.4 s |
+
+- Confidence is the one stage that can dominate: RAGAS makes two judge calls plus embeddings (~30–50 s). The default heuristic avoids it entirely; `RAG_CONFIDENCE_MODE=ragas` with `RAG_CONFIDENCE_ASYNC=true` moves it off the response path. Each judge run is bounded by `RAG_CONFIDENCE_TIMEOUT_SECONDS` (default 90); on timeout or error the heuristic is stored instead.
+- Local cross-encoder reranking costs ~3.9 s over ~304 candidate documents. Cohere Rerank removes that CPU cost (network latency instead) and needs no local model.
+- Background confidence jobs run on a bounded pool (`RAG_CONFIDENCE_MAX_WORKERS`, default 2; `RAG_CONFIDENCE_MAX_JOBS`, default 32) and expire after `RAG_CONFIDENCE_JOB_TTL_SECONDS` (default 900). When the pool is saturated the answer is returned with the heuristic instead of queueing, so a request flood cannot spawn unbounded threads. Jobs are in-memory per process; a multi-worker deployment needs a shared store.
+- Outbound LLM calls are capped by `LLM_REQUEST_TIMEOUT_SECONDS` (default 60), so a stalled provider cannot hold a worker thread.
+- Retrieval itself is small: stats, context assembly and verification are all under a millisecond.
+
 ### RAGAS evaluation (`results/ragas_eval.csv`)
 
-Per-answer confidence uses RAGAS **faithfulness + answer relevancy**. The separate `src/eval/ragas_eval.py` script scores the whole system (retrieval and generation) on a sample: it calls the pipeline directly (no API), then scores
+RAGAS is optional (`uv sync --extra ragas`). It powers per-answer confidence when `RAG_CONFIDENCE_MODE=ragas`, and the separate `src/eval/ragas_eval.py` script scores the whole system (retrieval and generation) on a sample: it calls the pipeline directly (no API), then scores
 
 - **retrieval against ground truth**: for each question, whether each returned case really carries the question's dataset label. This gives label precision, hit@k, average precision and label coverage without an LLM judge.
 - **generation with RAGAS**: faithfulness, answer relevancy and answer correctness against a **label-grounded reference** built from the dataset labels and computed stats, not from another LLM summary.
@@ -318,8 +372,9 @@ uv run python -m src.eval.ragas_eval --n 10 --provider gemini   # or --provider 
 - **Reranking is question-aware.** The image arm's order is reordered by report text against the question, so the returned ten are "visually similar candidates that also match the question", not a pure image-space top 10. Without `COHERE_API_KEY` the local cross-encoder runs on CPU and adds roughly a second of latency per arm. The Cohere path is implemented and unit-tested for batching, but has not been exercised against a live Cohere key in this environment.
 - **Generation was tested live with both Gemini and Groq.** The committed `results/rag_eval.csv` remains the deterministic extractive-fallback run so it is reproducible without API keys; `results/ragas_eval.csv` is the live 10-question run. Groq uses `reasoning_effort=low` and a 768-token completion cap (free-tier output limit); if reasoning consumes the budget it retries with reasoning disabled.
 - **Same retrieval limits as v1** apply: 104 image-less studies are unreachable, labels are a proxy, and the rarest findings remain noisy.
-- **RAGAS and the confidence score are LLM judgements, not ground truth.** The retrieval precision/AP/hit numbers are label-based ground truth, but faithfulness, answer relevancy and answer correctness are produced by an LLM judge; they measure grounding and agreement with the label-grounded reference, not clinical correctness. The committed RAGAS table is a 10-question sample judged by `gemini-3.1-flash-lite`, so treat it as directional rather than a benchmark.
+- **RAGAS and the confidence score are LLM judgements, not ground truth.** The production default is the deterministic heuristic (verification + retrieval strength); it is cheap but not a clinical correctness measure. RAGAS faithfulness, answer relevancy and answer correctness are produced by an LLM judge; they measure grounding and agreement with the label-grounded reference, not clinical correctness. The committed RAGAS table is a 10-question sample judged by `gemini-3.1-flash-lite`, so treat it as directional rather than a benchmark. Async confidence jobs are boundedly pooled per process and expire after 15 minutes.
 - **Text-only references use the dominant retrieved label.** A text-only question has no external gold label (only its source study does), so its ideal answer is grounded in the most frequent label among the report-matched cases. The `gold_label` column still records the source study's label, which is why the two can differ for a description that names another finding.
+- **Streaming has no resume/cancel.** The product UI consumes `POST /api/ask/stream` by default and falls back to `POST /api/ask` if the stream drops; each sentence is verified before it is sent. API clients can still call `POST /api/ask` directly.
 
 ## Repository layout
 
@@ -332,13 +387,20 @@ src/eval/          baselines, diagnostics, fusion, projection, failure analysis,
 src/rag/           grounded QA: retrieval arms, stats, context, generation, verification, confidence
 src/analysis/      indication extraction check
 src/search.py      image(s) -> study vector -> projection -> Qdrant search
-app/main.py        test-only FastAPI demo (delete after testing)
-app/static/        test-only demo page (delete after testing)
+app/main.py        FastAPI service: product UI at /, /api/* routes, test-only /test/ and /test/health
+app/security.py    shared API-key check + per-IP rate limiting (demo identity, no accounts)
+app/observability.py structured JSONL access log (logs/access.jsonl) with request_id
+app/static/        product UI (index.html at /) and test-only diagnostics page (test.html at /test/)
+src/trace.py       request-id context shared by the API and the RAG audit log
+api/proxy.js       Vercel BFF proxy: allow-listed api/* targets, server-side key, SSE pass-through
+vercel.json        Vercel rewrites (/, /api/*) and security headers
+scripts/           e2e_live.py live HTTP matrix; proxy_local.mjs local Vercel-like proxy harness
 models/            proj-v1 query models, view classifier, report-v1 centering mean
 results/           frozen evaluation CSVs (including rag_eval.csv, ragas_eval.csv)
-logs/              rag.jsonl run log (gitignored)
+logs/              rag.jsonl + access.jsonl (gitignored; raw content opt-in)
 configs/           paths and tracked label taxonomy
-tests/             parsing, labeling and RAG verification tests
+tests/             parsing, labeling, RAG, API, in-process E2E and proxy tests
+.github/workflows/ CI: ruff + pytest (including E2E) and Node proxy tests
 ```
 
 See [`PROJECT_STATUS.md`](PROJECT_STATUS.md) for the full status, headline metrics, inventory, and roadmap, and [`xray_similar_case_retrieval_plan.md`](xray_similar_case_retrieval_plan.md) for the original protocol and extensions.
@@ -349,11 +411,13 @@ The retrieval system and its frozen evaluation are complete. The main result is 
 
 Planned work:
 
-- A separate grounded report-summary layer (the QA layer already summarizes retrieved cases with citations).
-- CI and a 2–3 page writeup, plus a decision on the public demo (for example, Hugging Face Spaces on CPU).
+- A 2–3 page writeup and figures covering the frozen evaluation, the RAG layer and the limitations.
+- Deploy the guided Vercel + FastAPI Cloud stack (see `Setup_Cloud_Guide.md`). The proxy and backend paths were verified locally, but no live cloud deployment was performed in this workspace.
+- Cross-dataset validation (MIMIC-CXR once credentialed access is available, ROCOv2) and the clinical governance gate — local validation, reader study, IRB/clinical governance approval and regulatory clearance — before any supervised clinical use.
+- User accounts are intentionally out of scope for the demo (shared server-side key + per-IP quota); a clinical deployment needs an identity, role and clinical-audit layer. A shared confidence-job store is likewise needed only for multi-worker RAGAS-async deployments.
 
 ## Data and disclaimer
 
 IU X-Ray is a public research collection of de-identified chest radiographs and reports. Raw and derived data live under `data/` and are gitignored. This repository does not redistribute the dataset.
 
-**This software is not a medical device and is not for clinical use.** It retrieves similar past cases for research; it does not diagnose, recommend treatment, or replace a radiologist.
+**Intended for supervised clinical assistance, not autonomous use.** ThoraxRAG is a decision-support tool for qualified clinicians: it retrieves similar past cases as a reference and does not diagnose, recommend treatment, or replace a radiologist. Every output requires expert review. It is not a cleared medical device — clinical use requires local validation, clinical governance approval and, where applicable, regulatory clearance.
