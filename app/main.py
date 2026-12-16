@@ -1,17 +1,4 @@
-"""TEST-ONLY FastAPI demo for the ``proj-v1`` retrieval index.
-
-###############################################################################
-#                                                                             #
-#   TEST ONLY - NOT PRODUCTION CODE.                                          #
-#                                                                             #
-#   Retrieval endpoints live under ``/test/`` on purpose.  The grounded QA     #
-#   endpoint is ``POST /api/ask``.  This module exists to exercise              #
-#   ``src/search.py`` and ``src/rag/`` by hand.  It is not hardened, has no    #
-#   auth, no rate limiting and no upload hygiene beyond a size/type check.     #
-#   When testing is finished, delete ``app/main.py`` and                        #
-#   ``app/static/index.html`` and nothing else in the project depends on them.  #
-#                                                                             #
-###############################################################################
+"""FastAPI service for the ``proj-v1`` retrieval index and the grounded QA layer.
 
 Run
 ---
@@ -23,16 +10,36 @@ Qdrant target resolution is exactly ``src.index.load_qdrant.resolve_targets``:
 ``QDRANT_API_KEY``, with optional ``QDRANT_CLOUD_URL``/``QDRANT_CLOUD_API_KEY``
 and ``QDRANT_PRIORITY=cloud``.
 
-Endpoints (all test-only)
--------------------------
-    GET  /test/                     demo page (banner, two input modes, cards)
-    GET  /test/health               target, index_version, counts
-    GET  /test/studies              dropdown data for dataset studies
-    GET  /test/studies/{study_id}   dataset labels, report and images
-    POST /test/search/study         {"study_id": ..., "k": 10}
-    POST /test/search/images        multipart ``files`` (1-2) + ``k``
-    GET  /test/images/{image_id}    dataset image file
-    POST /api/ask                   grounded QA (question, optional images/study_id)
+Surface
+-------
+    GET  /                            product UI (app/static/index.html)
+    GET  /api/status                  index/provider status for the UI footer
+    GET  /api/studies                 dropdown data for dataset studies
+    GET  /api/studies/{study_id}      dataset labels, report and images
+    POST /api/search/study            {"study_id": ..., "k": 10}
+    POST /api/search/images           multipart ``files`` (1-2) + ``k``
+    GET  /api/images/{image_id}       dataset image file
+    POST /api/ask                     grounded QA (question, optional images/study_id)
+    POST /api/ask/stream              same input, Server-Sent Events token stream
+    GET  /api/ask/confidence/{id}     poll a background RAGAS confidence job
+
+Test-only surface (responses carry ``X-Test-Only: true``):
+    GET  /test/         manual diagnostics page (app/static/test.html)
+    GET  /test/health   index/provider diagnostics read by that page
+
+``ENABLE_TEST_UI=false`` makes every ``/test/*`` route return 404; the product
+UI at ``/`` and all ``/api/*`` routes are unaffected.  When ``APP_API_KEY`` is
+set, ``/api/*`` and ``/test/health`` require ``X-API-Key``; expensive retrieval
+and QA routes are rate-limited per client IP (see ``app/security.py``).
+
+Every response carries ``X-Request-ID`` (an incoming header is reused when it
+is a short safe token) and writes one JSON line to ``logs/access.jsonl``; the
+same request id is written to ``logs/rag.jsonl`` for each answer.
+
+``/api/ask/stream`` emits ``text/event-stream`` events ``sections``, ``start``,
+``token`` and ``final``; concatenating the ``token`` payloads reproduces the
+``final`` answer.  The product UI consumes this stream and falls back to
+``POST /api/ask`` if the stream cannot be read.
 
 The API never predicts labels for the query.  For a dataset study it shows the
 study's *dataset* labels (IU X-Ray annotations) for comparison; for an upload it
@@ -41,146 +48,97 @@ shows nothing but the retrieved cases.
 
 from __future__ import annotations
 
+import json
 import logging
-import re
 import shutil
 import tempfile
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from PIL import Image
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 import src.search as search_mod
-from src.data.labeler import label_dataframe
+from app.observability import (  # noqa: I001 - ruff isort groups local package first
+    SKIP_ACCESS_LOG_PATHS,
+    utc_timestamp,
+    write_access_record,
+)
+from app.security import (
+    enforce_query_rate_limit,
+    env_flag,
+    extract_client_ip,
+    get_cors_origins,
+    validate_security_startup,
+    verify_api_key,
+)
 from src.rag import config as rag_config
+from src.rag.corpus import (
+    RagCorpus,
+    StudyMeta,
+    study_ids_sorted,
+)
+from src.rag.corpus import get_corpus as get_rag_corpus
 from src.rag.generate import llm_status
+from src.rag.jobs import get as get_confidence_job
+from src.rag.jobs import status as confidence_job_status
 from src.rag.pipeline import ask as rag_ask
+from src.rag.pipeline import ask_stream as rag_ask_stream
 from src.rag.rerank import rerank_status
+from src.trace import (
+    current_request_id,
+    reset_request_id,
+    resolve_request_id,
+    set_request_id,
+)
 
-logger = logging.getLogger("thoraxrag.test_api")
+logger = logging.getLogger("thoraxrag.api")
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = Path(__file__).resolve().parent
-TEST_PAGE_PATH = APP_DIR / "static" / "index.html"
+UI_PAGE_PATH = APP_DIR / "static" / "index.html"
+TEST_PAGE_PATH = APP_DIR / "static" / "test.html"
 DATA_ROOT = ROOT / "data"
-STUDIES_PARQUET = DATA_ROOT / "processed" / "studies.parquet"
-IMAGES_PARQUET = DATA_ROOT / "processed" / "images.parquet"
-VIEWS_CSV = DATA_ROOT / "processed" / "image_views.csv"
-FOLDS_CSV = DATA_ROOT / "processed" / "folds.csv"
 PROJECTION_CSV = ROOT / "results" / "projection.csv"
 
+# The only test-only routes: the manual diagnostics page and the diagnostics it reads.
+TEST_ONLY_PATHS = frozenset({"/test", "/test/", "/test/health"})
+
 TEST_ONLY_NOTE = (
-    "TEST ONLY: every route is prefixed with /test/ and this app is a throwaway "
-    "manual-testing harness. It has no auth, no rate limiting and no production "
-    "hardening. Delete app/main.py and app/static/index.html when testing is over."
+    "Test-only: GET /test/ is the manual diagnostics page and GET /test/health "
+    "is its diagnostics. The product UI at GET / and every /api/ route are the "
+    "normal product surface and are not test-only."
 )
 
 MAX_UPLOADS = 2
 RAG_MAX_UPLOADS = 2
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 ALLOWED_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-VIEW_ORDER = {"frontal": 0, "lateral": 1}
-
-
-@dataclass(frozen=True)
-class DemoCorpus:
-    """Study metadata and image paths used by the demo page."""
-
-    studies: dict[str, dict[str, object]]
-    study_ids: list[str]
-    path_by_image: dict[str, Path]
-    n_studies_total: int
-    n_studies_without_images: int
-
-
-def _natural_key(study_id: str) -> tuple[int, str]:
-    digits = re.sub(r"\D", "", study_id)
-    return (int(digits) if digits else 0, study_id)
-
-
-def _build_corpus() -> DemoCorpus:
-    studies = pd.read_parquet(STUDIES_PARQUET)
-    labeled = label_dataframe(studies)
-    images = pd.read_parquet(IMAGES_PARQUET)
-    views = pd.read_csv(VIEWS_CSV)
-    folds = pd.read_csv(FOLDS_CSV)
-
-    fold_by_study = dict(
-        zip(folds["study_id"].astype(str), folds["fold"].astype(int), strict=False)
-    )
-    view_by_image = dict(
-        zip(views["image_id"].astype(str), views["view"].astype(str), strict=False)
-    )
-    labels_by_study = {
-        str(row.study_id): list(row.labels) for row in labeled.itertuples(index=False)
-    }
-    text_by_study = {
-        str(row.study_id): (
-            "" if pd.isna(row.findings) else str(row.findings),
-            "" if pd.isna(row.impression) else str(row.impression),
-        )
-        for row in labeled.itertuples(index=False)
-    }
-
-    grouped: dict[str, list[dict[str, str]]] = {}
-    path_by_image: dict[str, Path] = {}
-    for row in images.itertuples(index=False):
-        study_id = str(row.study_id)
-        image_id = str(row.image_id)
-        if not bool(row.file_exists) or study_id not in labels_by_study:
-            continue
-        path = Path(str(row.file_path))
-        if not path.is_file():
-            continue
-        grouped.setdefault(study_id, []).append(
-            {
-                "image_id": image_id,
-                "view": view_by_image.get(image_id, ""),
-                "path": str(path),
-            }
-        )
-        path_by_image[image_id] = path
-
-    records: dict[str, dict[str, object]] = {}
-    for study_id, study_images in grouped.items():
-        study_images.sort(
-            key=lambda image: (
-                VIEW_ORDER.get(image["view"], 2),
-                image["image_id"],
-            )
-        )
-        findings, impression = text_by_study[study_id]
-        records[study_id] = {
-            "study_id": study_id,
-            "fold": fold_by_study.get(study_id),
-            "labels": labels_by_study[study_id],
-            "findings": findings,
-            "impression": impression,
-            "images": study_images,
-        }
-
-    study_ids = sorted(records, key=_natural_key)
-    return DemoCorpus(
-        studies=records,
-        study_ids=study_ids,
-        path_by_image=path_by_image,
-        n_studies_total=int(len(studies)),
-        n_studies_without_images=int(len(studies)) - len(records),
-    )
-
-
+Image.MAX_IMAGE_PIXELS = 40_000_000
 @lru_cache(maxsize=1)
-def get_corpus() -> DemoCorpus:
-    """Load study metadata once per process."""
-    return _build_corpus()
+def _image_path_lookup() -> dict[str, Path]:
+    """``image_id`` -> path, for serving dataset images.
+
+    The study corpus is owned by ``src.rag.corpus``; the app reuses it instead of
+    loading the parquet tables a second time.
+    """
+    return {
+        image.image_id: image.path
+        for study in get_rag_corpus().studies.values()
+        for image in study.images
+    }
 
 
 @lru_cache(maxsize=1)
@@ -234,36 +192,36 @@ def get_label_share_stats() -> dict[str, object] | None:
     }
 
 
-def _public_images(study: dict[str, object]) -> list[dict[str, object]]:
+def _public_images(study: StudyMeta) -> list[dict[str, object]]:
     return [
         {
-            "image_id": image["image_id"],
-            "view": image["view"],
-            "url": f"/test/images/{image['image_id']}",
+            "image_id": image.image_id,
+            "view": image.view,
+            "url": f"/api/images/{image.image_id}",
         }
-        for image in study["images"]  # type: ignore[union-attr]
+        for image in study.images
     ]
 
 
-def _public_study(study: dict[str, object]) -> dict[str, object]:
+def _public_study(study: StudyMeta) -> dict[str, object]:
     """Study response without filesystem paths."""
     return {
-        "study_id": study["study_id"],
-        "fold": study["fold"],
-        "labels": study["labels"],
-        "findings": study["findings"],
-        "impression": study["impression"],
+        "study_id": study.study_id,
+        "fold": study.fold,
+        "labels": list(study.labels),
+        "findings": study.findings,
+        "impression": study.impression,
         "images": _public_images(study),
     }
 
 
 def _result_card(
     item: dict[str, object],
-    corpus: DemoCorpus,
+    corpus: RagCorpus,
     query_labels: list[str] | None = None,
 ) -> dict[str, object]:
-    study = corpus.studies.get(str(item["study_id"]), {})
-    images = _public_images(study) if study else []
+    study = corpus.studies.get(str(item["study_id"]))
+    images = _public_images(study) if study is not None else []
     labels = [str(label) for label in item.get("labels", [])]
     shared = sorted(set(labels) & set(query_labels)) if query_labels is not None else []
     return {
@@ -278,12 +236,12 @@ def _result_card(
     }
 
 
-def _rag_public_section(section: dict, corpus: DemoCorpus) -> dict:
+def _rag_public_section(section: dict, corpus: RagCorpus) -> dict:
     """Add image URLs and drop filesystem paths from a RAG section."""
     cases = []
     for case in section["cases"]:
-        study = corpus.studies.get(str(case["study_id"]), {})
-        images = _public_images(study) if study else []
+        study = corpus.studies.get(str(case["study_id"]))
+        images = _public_images(study) if study is not None else []
         cases.append(
             {
                 "study_id": case["study_id"],
@@ -352,13 +310,14 @@ async def _save_upload(upload: UploadFile, directory: Path, index: int) -> Path:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """Load metadata, the projection bundle, Qdrant and BiomedCLIP once."""
+    validate_security_startup()
     started = time.perf_counter()
-    corpus = get_corpus()
+    corpus = get_rag_corpus()
     logger.info(
         "Loaded %d indexed studies (%d total, %d without images)",
-        len(corpus.study_ids),
-        corpus.n_studies_total,
-        corpus.n_studies_without_images,
+        corpus.n_studies,
+        corpus.studies_total,
+        corpus.studies_without_images,
     )
     bundle = search_mod.load_projection()
     search_mod.load_encoder()  # lazy-load BiomedCLIP exactly once
@@ -372,15 +331,15 @@ async def lifespan(_: FastAPI):
         count,
         bundle["index_version"],
     )
-    if count != len(corpus.study_ids):
+    if count != corpus.n_studies:
         logger.warning(
             "collection/study mismatch: %s has %d points but the dropdown has "
             "%d studies",
             search_mod.COLLECTION_NAME,
             count,
-            len(corpus.study_ids),
+            corpus.n_studies,
         )
-    logger.info("Test API ready in %.1fs", time.perf_counter() - started)
+    logger.info("API ready in %.1fs", time.perf_counter() - started)
     try:
         yield
     finally:
@@ -388,26 +347,96 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="ThoraxRAG test API",
-    version="0.0.0-test",
-    description=TEST_ONLY_NOTE,
+    title="ThoraxRAG API",
+    version="0.1.0",
+    description=(
+        "Similar-case retrieval and grounded QA for chest radiographs, intended "
+        "as supervised clinical decision support. Assistive only: every output "
+        "requires expert review; not a cleared medical device. The product UI is "
+        "served at /; only the diagnostics page and GET /test/health under /test/ "
+        "are test-only (disabled with ENABLE_TEST_UI=false)."
+    ),
     lifespan=lifespan,
 )
+
+_cors_origins = get_cors_origins()
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Key"],
+    )
 
 
 @app.middleware("http")
 async def test_only_headers(request, call_next):
-    """Mark every response as test-only."""
+    """Mark only the test-only routes; the product UI and /api/ are normal."""
     response = await call_next(request)
-    response.headers["X-Test-Only"] = "true"
-    response.headers["X-Test-Only-Note"] = (
-        "Demo harness; remove app/main.py and app/static/index.html after testing"
-    )
-    if request.url.path.startswith("/test") and not request.url.path.startswith(
-        "/test/images/"
-    ):
+    if request.url.path in TEST_ONLY_PATHS:
+        response.headers["X-Test-Only"] = "true"
+        response.headers["X-Test-Only-Note"] = (
+            "Manual diagnostics page and diagnostics; the /api/ routes and GET / "
+            "are the normal product surface"
+        )
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def _log_access(
+    request,
+    request_id: str,
+    *,
+    status: int,
+    started: float,
+    error: str | None = None,
+) -> None:
+    """Append one JSON access-log record (path only; never query/body text)."""
+    path = request.url.path
+    if path in SKIP_ACCESS_LOG_PATHS:
+        return
+    route = getattr(request.scope.get("route"), "path", path)
+    record: dict[str, object] = {
+        "timestamp": utc_timestamp(),
+        "request_id": request_id,
+        "method": request.method,
+        "path": path,
+        "route": route,
+        "status": status,
+        "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
+        "client_ip": extract_client_ip(request),
+    }
+    if error:
+        record["error"] = error
+    write_access_record(record)
+
+
+@app.middleware("http")
+async def request_tracing(request, call_next):
+    """Assign a request id, echo it on the response and write the access log."""
+    request_id = resolve_request_id(request.headers.get("x-request-id"))
+    token = set_request_id(request_id)
+    started = time.perf_counter()
+    try:
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            _log_access(
+                request,
+                request_id,
+                status=500,
+                started=started,
+                error=type(exc).__name__,
+            )
+            raise
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        response.headers["X-Request-ID"] = request_id
+        response.headers["Server-Timing"] = f"app;dur={duration_ms}"
+        _log_access(request, request_id, status=response.status_code, started=started)
+        return response
+    finally:
+        reset_request_id(token)
 
 
 class StudySearchRequest(BaseModel):
@@ -415,21 +444,43 @@ class StudySearchRequest(BaseModel):
     k: int = Field(10, ge=1, le=50)
 
 
-@app.get("/", include_in_schema=False)
-def root() -> RedirectResponse:
-    return RedirectResponse("/test/")
+@app.get("/healthz", include_in_schema=False)
+def healthz() -> dict[str, str]:
+    """Minimal liveness probe with no internal diagnostics."""
+    return {"status": "ok"}
+
+
+def _html_page(path: Path, label: str) -> HTMLResponse:
+    if not path.is_file():
+        raise HTTPException(500, f"{label} page missing: {path}")
+    return HTMLResponse(
+        path.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+def _test_ui_enabled() -> bool:
+    return env_flag("ENABLE_TEST_UI", default=True)
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def root() -> HTMLResponse:
+    """Product UI; not a test-only route and not gated by ENABLE_TEST_UI."""
+    return _html_page(UI_PAGE_PATH, "UI")
 
 
 @app.get("/test", include_in_schema=False)
 def test_page_redirect() -> RedirectResponse:
+    if not _test_ui_enabled():
+        raise HTTPException(404, "Test UI is disabled in this environment")
     return RedirectResponse("/test/")
 
 
 @app.get("/test/", response_class=HTMLResponse, include_in_schema=False)
 def test_page() -> HTMLResponse:
-    if not TEST_PAGE_PATH.is_file():
-        raise HTTPException(500, f"test page missing: {TEST_PAGE_PATH}")
-    return HTMLResponse(TEST_PAGE_PATH.read_text(encoding="utf-8"))
+    if not _test_ui_enabled():
+        raise HTTPException(404, "Test UI is disabled in this environment")
+    return _html_page(TEST_PAGE_PATH, "test")
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -438,10 +489,9 @@ def favicon() -> Response:
     return Response(status_code=204)
 
 
-@app.get("/test/health")
-def health() -> dict[str, object]:
-    """Target, index version and counts shown in the page footer."""
-    corpus = get_corpus()
+def _index_status() -> dict[str, object]:
+    """Target, index version, counts and provider status (shared by status routes)."""
+    corpus = get_rag_corpus()
     bundle = search_mod.load_projection()
     client = search_mod.get_client()
     collection = client.get_collection(search_mod.COLLECTION_NAME)
@@ -451,9 +501,6 @@ def health() -> dict[str, object]:
     distance = str(getattr(vectors, "distance", "")).split(".")[-1].lower()
     target = _target_description()
     return {
-        "status": "ok",
-        "test_only": True,
-        "test_only_note": TEST_ONLY_NOTE,
         "qdrant_target": target,
         "qdrant_target_kind": (target or "").split(" ")[0] or None,
         "index_version": metadata.get("index_version") or bundle["index_version"],
@@ -462,9 +509,9 @@ def health() -> dict[str, object]:
         "dim": getattr(vectors, "size", None),
         "distance": distance,
         "points": count,
-        "studies_in_dropdown": len(corpus.study_ids),
-        "studies_total": corpus.n_studies_total,
-        "studies_without_images": corpus.n_studies_without_images,
+        "studies_in_dropdown": corpus.n_studies,
+        "studies_total": corpus.studies_total,
+        "studies_without_images": corpus.studies_without_images,
         "encoder_loaded": search_mod._encoder is not None,
         "sklearn_version": bundle["sklearn_version"],
         "created_at": bundle.get("created_at"),
@@ -475,58 +522,85 @@ def health() -> dict[str, object]:
             "rerank": rerank_status(),
             "weak_text_threshold": rag_config.WEAK_TEXT_THRESHOLD,
             "confidence_mode": rag_config.RAG_CONFIDENCE_MODE,
+            "confidence_async": rag_config.RAG_CONFIDENCE_ASYNC,
+            "confidence_jobs": confidence_job_status(),
             "endpoint": "/api/ask",
         },
     }
 
 
-@app.get("/test/studies")
+@app.get("/api/status", dependencies=[Depends(verify_api_key)])
+def api_status() -> dict[str, object]:
+    """Index/provider status for the product UI footer (normal API route)."""
+    return {
+        "status": "ok",
+        "request_id": current_request_id(),
+        **_index_status(),
+    }
+
+
+@app.get("/test/health", dependencies=[Depends(verify_api_key)])
+def health() -> dict[str, object]:
+    """Test-only target, index version and counts diagnostics."""
+    if not _test_ui_enabled():
+        raise HTTPException(404, "Test UI is disabled in this environment")
+    return {
+        "status": "ok",
+        "test_only": True,
+        "test_only_note": TEST_ONLY_NOTE,
+        "request_id": current_request_id(),
+        **_index_status(),
+    }
+
+
+@app.get("/api/studies", dependencies=[Depends(verify_api_key)])
 def list_studies() -> dict[str, object]:
     """All dataset studies that have at least one image on disk."""
-    corpus = get_corpus()
+    corpus = get_rag_corpus()
     return {
-        "count": len(corpus.study_ids),
-        "studies_total": corpus.n_studies_total,
-        "studies_without_images": corpus.n_studies_without_images,
+        "count": corpus.n_studies,
+        "studies_total": corpus.studies_total,
+        "studies_without_images": corpus.studies_without_images,
         "studies": [
             {
                 "study_id": study_id,
-                "n_images": len(corpus.studies[study_id]["images"]),
-                "labels": corpus.studies[study_id]["labels"],
-                "views": [
-                    image["view"] for image in corpus.studies[study_id]["images"]
-                ],
+                "n_images": len(corpus.studies[study_id].images),
+                "labels": list(corpus.studies[study_id].labels),
+                "views": [image.view for image in corpus.studies[study_id].images],
             }
-            for study_id in corpus.study_ids
+            for study_id in study_ids_sorted(corpus)
         ],
     }
 
 
-@app.get("/test/studies/{study_id}")
+@app.get("/api/studies/{study_id}", dependencies=[Depends(verify_api_key)])
 def get_study(study_id: str) -> dict[str, object]:
     """Query-study metadata: dataset labels, report text and images."""
-    corpus = get_corpus()
+    corpus = get_rag_corpus()
     study = corpus.studies.get(study_id.strip().upper())
     if study is None:
         raise HTTPException(404, f"study {study_id!r} has no images in the dataset")
     return {"mode": "study", "query": _public_study(study)}
 
 
-@app.post("/test/search/study")
+@app.post(
+    "/api/search/study",
+    dependencies=[Depends(verify_api_key), Depends(enforce_query_rate_limit)],
+)
 def search_study(body: StudySearchRequest) -> dict[str, object]:
     """Retrieve similar studies for a dataset study, excluding itself."""
-    corpus = get_corpus()
+    corpus = get_rag_corpus()
     study_id = body.study_id.strip().upper()
     study = corpus.studies.get(study_id)
     if study is None:
         raise HTTPException(404, f"study {study_id!r} has no images in the dataset")
 
-    paths = [Path(image["path"]) for image in study["images"]]
+    paths = [image.path for image in study.images]
     try:
         results = search_mod.search(
             paths, k=body.k, exclude_study_id=study_id
         )
-    except Exception as exc:  # noqa: BLE001 - surface the failure to the test UI
+    except Exception as exc:  # noqa: BLE001 - surface the failure to the client
         logger.exception("study search failed for %s", study_id)
         raise HTTPException(500, f"search failed: {exc}") from exc
     if any(result["study_id"] == study_id for result in results):
@@ -537,13 +611,16 @@ def search_study(body: StudySearchRequest) -> dict[str, object]:
         "query": _public_study(study),
         "k": body.k,
         "results": [
-            _result_card(result, corpus, [str(label) for label in study["labels"]])
+            _result_card(result, corpus, [str(label) for label in study.labels])
             for result in results
         ],
     }
 
 
-@app.post("/test/search/images")
+@app.post(
+    "/api/search/images",
+    dependencies=[Depends(verify_api_key), Depends(enforce_query_rate_limit)],
+)
 async def search_images(
     files: list[UploadFile] = File(..., description="1-2 chest X-ray images"),
     k: int = Form(10, ge=1, le=50),
@@ -554,7 +631,7 @@ async def search_images(
             400, f"upload 1-{MAX_UPLOADS} images, received {len(files)}"
         )
 
-    corpus = get_corpus()
+    corpus = get_rag_corpus()
     directory = Path(tempfile.mkdtemp(prefix="medrag-query-"))
     try:
         paths = [
@@ -566,7 +643,7 @@ async def search_images(
         )
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001 - surface the failure to the test UI
+    except Exception as exc:  # noqa: BLE001 - surface the failure to the client
         logger.exception("image upload search failed")
         raise HTTPException(500, f"search failed: {exc}") from exc
     finally:
@@ -585,13 +662,10 @@ async def search_images(
     }
 
 
-@app.post("/api/ask")
-async def ask_question(
-    question: str = Form(..., min_length=1, description="Free-text question"),
-    study_id: str | None = Form(None, description="Optional dataset study ID"),
-    files: list[UploadFile] | None = File(None, description="Optional 1-2 images"),
-) -> dict[str, object]:
-    """Grounded QA over retrieved cases (image arm + text arm)."""
+def _validate_ask_inputs(
+    question: str, study_id: str | None, files: list[UploadFile] | None
+) -> tuple[str, str | None, list[UploadFile]]:
+    """Shared validation for ``POST /api/ask`` and ``POST /api/ask/stream``."""
     question = question.strip()
     if not question:
         raise HTTPException(400, "question must not be empty")
@@ -601,8 +675,22 @@ async def ask_question(
             400, f"upload at most {RAG_MAX_UPLOADS} images, received {len(uploads)}"
         )
     study = study_id.strip().upper() if study_id and study_id.strip() else None
-    if study is not None and study not in get_corpus().studies:
+    if study is not None and study not in get_rag_corpus().studies:
         raise HTTPException(404, f"study {study!r} has no images in the dataset")
+    return question, study, uploads
+
+
+@app.post(
+    "/api/ask",
+    dependencies=[Depends(verify_api_key), Depends(enforce_query_rate_limit)],
+)
+async def ask_question(
+    question: str = Form(..., min_length=1, description="Free-text question"),
+    study_id: str | None = Form(None, description="Optional dataset study ID"),
+    files: list[UploadFile] | None = File(None, description="Optional 1-2 images"),
+) -> dict[str, object]:
+    """Grounded QA over retrieved cases (image arm + text arm)."""
+    question, study, uploads = _validate_ask_inputs(question, study_id, files)
 
     directory = Path(tempfile.mkdtemp(prefix="medrag-ask-"))
     try:
@@ -616,30 +704,117 @@ async def ask_question(
                 question,
                 image_paths=paths or None,
                 study_id=study,
+                request_id=current_request_id(),
             )
         )
     except HTTPException:
         raise
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - surface the failure to the test UI
+    except Exception as exc:  # noqa: BLE001 - surface the failure to the client
         logger.exception("RAG ask failed")
         raise HTTPException(500, f"ask failed: {exc}") from exc
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
-    corpus = get_corpus()
+    corpus = get_rag_corpus()
     result["sections"] = [
         _rag_public_section(section, corpus) for section in result.get("sections", [])
     ]
+    result["request_id"] = current_request_id()
     return result
 
 
-@app.get("/test/images/{image_id}")
+@app.get("/api/ask/confidence/{job_id}", dependencies=[Depends(verify_api_key)])
+def ask_confidence(job_id: str) -> dict[str, object]:
+    """Poll a background RAGAS confidence job started by ``POST /api/ask``."""
+    job = get_confidence_job(job_id)
+    if job is None:
+        raise HTTPException(404, "unknown or expired confidence job")
+    return job
+
+
+@app.post(
+    "/api/ask/stream",
+    dependencies=[Depends(verify_api_key), Depends(enforce_query_rate_limit)],
+)
+async def ask_question_stream(
+    response: Response,
+    question: str = Form(..., min_length=1, description="Free-text question"),
+    study_id: str | None = Form(None, description="Optional dataset study ID"),
+    files: list[UploadFile] | None = File(None, description="Optional 1-2 images"),
+) -> StreamingResponse:
+    """``POST /api/ask`` streamed as Server-Sent Events.
+
+    Events: ``sections`` (retrieval finished), ``start`` (provider chosen),
+    ``token`` (newly verified text), ``final`` (the same payload as
+    ``POST /api/ask``), or ``error``.  Concatenating the ``token`` payloads
+    reproduces ``final``'s ``answer``; the product UI consumes this endpoint.
+    """
+    question, study, uploads = _validate_ask_inputs(question, study_id, files)
+    corpus = get_rag_corpus()
+    request_id = current_request_id()
+
+    directory = Path(tempfile.mkdtemp(prefix="medrag-stream-"))
+    try:
+        paths = [
+            await _save_upload(upload, directory, index)
+            for index, upload in enumerate(uploads)
+        ]
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+
+    events = rag_ask_stream(
+        question,
+        image_paths=paths or None,
+        study_id=study,
+        request_id=request_id,
+    )
+
+    def sse():
+        """Serialise pipeline events; remove the query images when done."""
+        try:
+            for event in events:
+                if event["type"] == "sections":
+                    event["sections"] = [
+                        _rag_public_section(section, corpus)
+                        for section in event.get("sections", [])
+                    ]
+                    event["request_id"] = request_id
+                elif event["type"] == "final":
+                    result = event["result"]
+                    result["sections"] = [
+                        _rag_public_section(section, corpus)
+                        for section in result.get("sections", [])
+                    ]
+                    result["request_id"] = request_id
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - report mid-stream failures
+            logger.exception("RAG stream failed")
+            payload = {"type": "error", "message": f"ask failed: {exc}"}
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    streaming = StreamingResponse(
+        sse(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+    # FastAPI discards headers set on the injected Response when a handler
+    # returns its own Response subclass (StreamingResponse), so copy the
+    # rate-limit headers set by enforce_query_rate_limit onto the stream.
+    for header in ("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"):
+        if header in response.headers:
+            streaming.headers[header] = response.headers[header]
+    return streaming
+
+
+@app.get("/api/images/{image_id}", dependencies=[Depends(verify_api_key)])
 def get_image(image_id: str) -> FileResponse:
     """Serve one dataset image, restricted to files under data/."""
-    corpus = get_corpus()
-    path = corpus.path_by_image.get(image_id)
+    path = _image_path_lookup().get(image_id)
     if path is None:
         raise HTTPException(404, f"unknown image {image_id!r}")
     resolved = path.resolve()

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ThoraxRAG — similar-case retrieval (test UI)</title>
+<title>ThoraxRAG — clinical decision support for chest radiographs</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23101828'/%3E%3Cpath d='M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z' fill='white'/%3E%3C/svg%3E">
 <style>
   :root{
@@ -24,7 +24,7 @@
   code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
   .wrap{max-width:1180px;margin:0 auto;padding:26px 22px 40px}
 
-  /* fixed test banner */
+  /* fixed clinical-use banner */
   .banner{
     position:fixed;top:0;left:0;right:0;z-index:60;background:var(--warn-bg);
     color:var(--warn-ink);border-bottom:1px solid var(--warn-line);
@@ -43,8 +43,8 @@
   .brand p{margin:1px 0 0;color:var(--muted);font-size:13px}
   .tag{
     font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
-    padding:5px 9px;border-radius:999px;background:#fde8e8;color:var(--danger);
-    border:1px solid #f6c9c7;white-space:nowrap;
+    padding:5px 9px;border-radius:999px;background:#eef4ff;color:#173a86;
+    border:1px solid #d4e1ff;white-space:nowrap;
   }
 
   .panel{
@@ -174,7 +174,13 @@
     border-radius:8px;padding:7px 10px;
   }
   footer .footer-stat .muted{color:#475467}
-  footer .test-note{flex-basis:100%;color:#8a5a12;background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:8px;padding:7px 10px}
+  footer .product-note{flex-basis:100%;color:#344054;background:#f2f4f7;border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+
+  .check{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--muted);min-height:40px;cursor:pointer;white-space:nowrap}
+  .check input{width:16px;height:16px;accent-color:var(--accent)}
+  .stream-caret{display:inline-block;margin-left:2px;color:#116329;animation:pulse 1s steps(2,start) infinite}
+  @keyframes pulse{to{visibility:hidden}}
+  @media (prefers-reduced-motion:reduce){.stream-caret{animation:none}}
 
   textarea{
     font:inherit;font-size:14px;color:var(--ink);background:#fff;border:1px solid #cfd6e0;
@@ -219,7 +225,7 @@
 <body>
 <div class="banner" id="banner" role="alert">
   <span class="mark" aria-hidden="true">⚠</span>
-  <div><strong>Research prototype.</strong> Retrieves similar past cases from IU X-Ray. It does not diagnose. Labels shown belong to the retrieved cases, not to your image.</div>
+  <div><strong>ThoraxRAG</strong> — clinical decision support. Retrieves similar past cases from IU X-Ray for review by a qualified clinician. It does not diagnose; expert review is required. Labels shown belong to the retrieved cases, not to your image.</div>
 </div>
 
 <main class="wrap">
@@ -231,7 +237,7 @@
         <p>similar-case retrieval over IU X-Ray · 17-d projection index</p>
       </div>
     </div>
-    <span class="tag">Test UI · not production</span>
+    <span class="tag">Clinical decision support · supervised use</span>
   </header>
 
   <section class="panel" aria-label="Query input">
@@ -306,9 +312,12 @@
           <label for="askLateralInput">Lateral image (optional)</label>
           <input id="askLateralInput" type="file" accept="image/png,image/jpeg,image/bmp,image/tiff">
         </div>
+        <label class="check" for="askStream">
+          <input id="askStream" type="checkbox" checked> Stream answer
+        </label>
         <button id="askBtn" class="primary" type="button">Ask</button>
       </div>
-      <p class="hint">The answer is generated only from retrieved cases and computed label counts. With no image or study ID only the report-text section is used. It never diagnoses and never speaks about your own image.</p>
+      <p class="hint">The answer is generated only from retrieved cases and computed label counts, and every sentence is verified before it is shown. With no image or study ID only the report-text section is used. It never diagnoses and never speaks about your own image.</p>
     </div>
   </section>
 
@@ -420,7 +429,7 @@
       <span><strong>dim:</strong> ${esc(h.dim)} · ${esc(h.distance)}</span>
       <span><strong>studies in dropdown:</strong> ${Number(h.studies_in_dropdown).toLocaleString()} (${Number(h.studies_without_images).toLocaleString()} without images, excluded)</span>
       ${shareLine}
-      <span class="test-note">Test-only API: retrieval routes live under <code>/test/</code>; grounded QA is <code>POST /api/ask</code>. Nothing here is production-hardened; remove <code>app/main.py</code> and <code>app/static/index.html</code> when testing is over.</span>`;
+      <span class="product-note"><strong>Supervised clinical decision support.</strong> Similarity scores are model-space similarity, not probabilities. Labels and reports belong to the retrieved IU X-Ray cases, not to the query image. Every output requires expert review; this is not a cleared medical device.</span>`;
   }
 
   function optionText(study) {
@@ -590,6 +599,61 @@
     </section>`;
   }
 
+  function confidenceHtml(conf) {
+    if (!conf) return "";
+    if (conf.status === "pending" && conf.job_id) {
+      const estimate = Number.isFinite(Number(conf.heuristic))
+        ? ` (heuristic ${Math.round(Number(conf.heuristic) * 100)}% until then)`
+        : "";
+      return `<p class="confidence" data-job="${esc(conf.job_id)}"><strong>Confidence</strong>
+        <span class="muted">computing…${esc(estimate)}</span></p>`;
+    }
+    if (conf.status === "error") {
+      return `<p class="confidence"><strong>Confidence</strong>
+        <span class="muted">unavailable</span></p>`;
+    }
+    if (!Number.isFinite(Number(conf.score))) return "";
+    const components = conf.components
+      ? " · " + Object.entries(conf.components).map(([k, v]) => `${esc(k.replaceAll("_", " "))} ${Math.round(Number(v) * 100)}%`).join(" · ")
+      : "";
+    return `<p class="confidence"><strong>Confidence ${Math.round(Number(conf.score) * 100)}%</strong>
+      <span class="muted">(${esc(conf.method || "unknown")}${components})</span></p>`;
+  }
+
+  let confPollToken = 0;
+
+  function pollConfidence(conf) {
+    if (!conf || conf.status !== "pending" || !conf.job_id) return;
+    const token = ++confPollToken;
+    const jobId = conf.job_id;
+    let attempts = 0;
+    const tick = async () => {
+      if (token !== confPollToken) return;
+      attempts += 1;
+      try {
+        const job = await api(`/api/ask/confidence/${encodeURIComponent(jobId)}`);
+        if (token !== confPollToken) return;
+        const node = document.querySelector(`.confidence[data-job="${jobId}"]`);
+        if (job.status === "done") {
+          if (node) node.outerHTML = confidenceHtml(job.confidence);
+          return;
+        }
+        if (job.status === "error") {
+          if (node) node.outerHTML = confidenceHtml({ status: "error" });
+          return;
+        }
+      } catch (error) {
+        if (attempts >= 80) {
+          const node = document.querySelector(`.confidence[data-job="${jobId}"]`);
+          if (node) node.outerHTML = confidenceHtml({ status: "error" });
+          return;
+        }
+      }
+      if (attempts < 80) setTimeout(tick, 1500);
+    };
+    setTimeout(tick, 800);
+  }
+
   function renderAsk(payload) {
     const container = $("askResults");
     let html = "";
@@ -608,10 +672,7 @@
         ? `Generated by ${names[payload.generator]} from the retrieved evidence; verified before display.${fallback}`
         : "Extractive answer from computed stats; verified before display.";
       const conf = payload.confidence;
-      const confLine = conf && Number.isFinite(Number(conf.score))
-        ? `<p class="confidence"><strong>Confidence ${Math.round(Number(conf.score) * 100)}%</strong>
-            <span class="muted">(${esc(conf.method || "unknown")}${conf.components ? " · " + Object.entries(conf.components).map(([k, v]) => `${esc(k.replaceAll("_", " "))} ${Math.round(Number(v) * 100)}%`).join(" · ") : ""})</span></p>`
-        : "";
+      const confLine = confidenceHtml(conf);
       html += `<div class="answer-box"><span class="lead">Grounded answer</span>${citationLinks(payload.answer)}${confLine}<p class="section-note" style="margin:8px 0 0">${esc(gen)}</p></div>`;
     }
 
@@ -620,6 +681,7 @@
       html += payload.sections.map(renderAskSection).join("");
     }
     container.innerHTML = html || '<p class="muted">No evidence returned.</p>';
+    pollConfidence(payload.confidence);
   }
 
   function renderResults(payload) {
@@ -643,7 +705,7 @@
   async function loadStudy(studyId) {
     try {
       setStatus("Loading query study…");
-      const study = await api(`/test/studies/${encodeURIComponent(studyId)}`);
+      const study = await api(`/api/studies/${encodeURIComponent(studyId)}`);
       renderQueryStudy(study.query);
       setStatus("");
     } catch (error) {
@@ -662,7 +724,7 @@
     button.disabled = true;
     setStatus(`Searching for cases similar to ${studyId}…`);
     try {
-      const payload = await api("/test/search/study", {
+      const payload = await api("/api/search/study", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ study_id: studyId, k })
@@ -691,7 +753,7 @@
     button.disabled = true;
     setStatus("Embedding the upload and searching…");
     try {
-      const payload = await api("/test/search/images", { method: "POST", body: form });
+      const payload = await api("/api/search/images", { method: "POST", body: form });
       renderUploadQuery(payload.query, files);
       renderResults(payload);
       setStatus("");
@@ -700,6 +762,61 @@
     } finally {
       button.disabled = false;
     }
+  }
+
+  async function streamAsk(form, onEvent) {
+    const response = await fetch("/api/ask/stream", { method: "POST", body: form });
+    if (!response.ok || !response.body) {
+      const text = await response.text();
+      let body = null;
+      try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+      let detail = response.statusText;
+      if (body && body.detail) {
+        detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      }
+      const error = new Error(`HTTP ${response.status} — ${detail}`);
+      error.status = response.status;
+      throw error;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalResult = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        for (const rawLine of block.split(/\r?\n/)) {
+          const line = rawLine.trimStart();
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload) continue;
+          let event;
+          try { event = JSON.parse(payload); } catch { continue; }
+          if (event.type === "final") finalResult = event.result;
+          if (event.type === "error") throw new Error(event.message || "stream failed");
+          onEvent(event);
+        }
+      }
+    }
+    if (!finalResult) throw new Error("stream ended without a final answer");
+    return finalResult;
+  }
+
+  function renderStreamingSections(sections) {
+    const container = $("askResults");
+    let html = `<div class="answer-box"><span class="lead">Grounded answer</span>
+      <span id="streamAnswerText"></span><span id="streamCaret" class="stream-caret" aria-hidden="true">▍</span>
+      <p class="section-note" id="streamNote" style="margin:8px 0 0">Generating from the retrieved evidence; every sentence is verified before display.</p></div>`;
+    if (Array.isArray(sections) && sections.length) {
+      html += '<h2 class="section-title">Retrieved evidence</h2>';
+      html += sections.map(renderAskSection).join("");
+    }
+    container.innerHTML = html;
   }
 
   async function runAsk() {
@@ -721,9 +838,39 @@
       ? "Retrieving cases and building a grounded answer…"
       : "Searching reports and building a grounded answer…");
     $("askResults").innerHTML = "";
+    confPollToken += 1;
+    const names = { gemini: "Gemini", groq: "Groq" };
     try {
-      const payload = await api("/api/ask", { method: "POST", body: form });
-      renderAsk(payload);
+      if ($("askStream").checked) {
+        let streamedText = "";
+        try {
+          const result = await streamAsk(form, (event) => {
+            if (event.type === "sections") {
+              renderStreamingSections(event.sections || []);
+            } else if (event.type === "start") {
+              const note = $("streamNote");
+              if (note) {
+                const provider = names[event.generator] || event.generator || "LLM";
+                note.textContent = `Generated by ${provider} from the retrieved evidence; verifying each sentence before display.`;
+              }
+            } else if (event.type === "token") {
+              streamedText += event.text || "";
+              const target = $("streamAnswerText");
+              if (target) target.innerHTML = citationLinks(streamedText);
+            }
+          });
+          renderAsk(result);
+        } catch (streamError) {
+          // HTTP errors (401/404/429/…) are authoritative; a dropped stream
+          // falls back to the non-streaming endpoint so the request still completes.
+          if (streamError.status) throw streamError;
+          const payload = await api("/api/ask", { method: "POST", body: form });
+          renderAsk(payload);
+        }
+      } else {
+        const payload = await api("/api/ask", { method: "POST", body: form });
+        renderAsk(payload);
+      }
       setStatus("");
     } catch (error) {
       setStatus(error.message, "error");
@@ -787,10 +934,11 @@
   async function boot() {
     bind();
     try {
-      const [health, studies] = await Promise.all([
-        api("/test/health"),
-        api("/test/studies")
+      const [status, studies] = await Promise.all([
+        api("/api/status"),
+        api("/api/studies")
       ]);
+      const health = status;
       state.health = health;
       state.studies = studies.studies;
       state.byId = new Map(studies.studies.map((study) => [study.study_id, study]));
@@ -801,7 +949,7 @@
         .map((study) => `<option value="${esc(study.study_id)}"></option>`).join("");
       setStatus("");
     } catch (error) {
-      setStatus(`Could not reach the test API: ${error.message}`, "error");
+      setStatus(`Could not reach the API: ${error.message}`, "error");
       $("footer").textContent = "index unavailable";
     }
   }
