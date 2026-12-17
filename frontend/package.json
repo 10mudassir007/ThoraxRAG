@@ -1,0 +1,31 @@
+{
+  "name": "thoraxrag-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TypeScript frontend for ThoraxRAG — similar-case retrieval and grounded QA for chest radiographs.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@fontsource-variable/geologica": "^5.3.1",
+    "@gsap/react": "^2.1.2",
+    "gsap": "^3.15.1",
+    "lucide-react": "^1.93.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

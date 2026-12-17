@@ -25,6 +25,12 @@ ENV/
 build/
 dist/
 *.egg-info/
+
+# Frontend dependencies. The built output in app/static/ is regenerated on build;
+# app/static/assets/ (fonts, hashed JS/CSS) is build output and is NOT tracked.
+frontend/node_modules/
+frontend/.vite/
+app/static/assets/
 *.egg
 
 # IDE / editor
@@ -34,7 +40,6 @@ dist/
 # OS files
 .DS_Store
 Thumbs.db
-
 
 # Browser automation scratch files
 /.playwright-mcp/

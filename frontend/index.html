@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#f1f5f8" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <meta
+      name="description"
+      content="ThoraxRAG — clinical decision support. Similar-case retrieval over IU X-Ray chest radiographs with grounded question answering."
+    />
+    <title>ThoraxRAG — clinical decision support for chest radiographs</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23f1f5f8' stroke='%23778899' stroke-width='1'/%3E%3Ccircle cx='16' cy='16' r='3.2' fill='%236f9f08'/%3E%3Ccircle cx='8' cy='9' r='1.5' fill='%2317293a'/%3E%3Ccircle cx='25' cy='10' r='1.5' fill='%2317293a'/%3E%3Ccircle cx='24' cy='24' r='1.5' fill='%2317293a'/%3E%3Ccircle cx='8' cy='23' r='1.5' fill='%2317293a'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <div style="padding: 24px; font-family: system-ui, sans-serif; color: #16222e; background: #f1f5f8">
+        <h1>ThoraxRAG — clinical decision support</h1>
+        <p>
+          ThoraxRAG retrieves similar past IU X-Ray cases for review by a qualified clinician. It does not
+          diagnose; expert review is required. Labels shown belong to the retrieved cases, not to your image.
+        </p>
+        <p>This workbench needs JavaScript to run. Service status: /api/status.</p>
+      </div>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

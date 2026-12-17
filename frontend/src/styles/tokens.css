@@ -1,0 +1,117 @@
+/* ThoraxRAG, light "clinical paper" theme.
+   Blue-black ink on cool paper, hairline corner ticks, tabular figures,
+   one lime signal reserved for found / live / primary. All colours, type,
+   spacing and motion live here as :root tokens. */
+
+:root {
+  color-scheme: light;
+
+  /* Paper and ink */
+  --color-paper: oklch(96.6% 0.006 235);
+  --color-paper-2: oklch(99.5% 0.002 230);
+  --color-paper-3: oklch(93.4% 0.009 234);
+  --color-paper-4: oklch(88.6% 0.012 236);
+  --color-ink: oklch(20.5% 0.028 252);
+  --color-ink-2: oklch(35.5% 0.024 248);
+  --color-muted: oklch(46% 0.022 245);
+  --color-rule: oklch(88.5% 0.01 236);
+  --color-rule-2: oklch(77% 0.015 236);
+
+  /* Signal: lime fill (dark ink on top), deep moss for text on paper */
+  --color-accent: oklch(85.5% 0.2 128);
+  --color-accent-hi: oklch(91% 0.2 128);
+  --color-accent-soft: oklch(85.5% 0.2 128 / 0.24);
+  --color-accent-ink: oklch(22% 0.055 130);
+  --color-accent-rule: oklch(55% 0.14 132 / 0.48);
+  --color-link: oklch(42% 0.14 138);
+  --color-link-hi: oklch(33% 0.13 138);
+  --color-focus: oklch(40% 0.15 138);
+
+  /* Scatter points (CSS stat bars use the same palette as the field) */
+  --color-point-lo: oklch(82% 0.028 236);
+  --color-point-mid: oklch(55% 0.04 232);
+  --color-point-hi: oklch(22% 0.028 250);
+  --point-lo: var(--color-point-lo);
+  --point-mid: var(--color-point-mid);
+  --point-hi: var(--color-point-hi);
+
+  --color-slot: oklch(93.4% 0.009 234);
+  --color-scrim: oklch(20% 0.02 248 / 0.4);
+  --color-veil: oklch(99.5% 0.002 230 / 0.88);
+
+  /* Refusal notice (warm amber) and error tones, kept apart from lime */
+  --color-notice: oklch(95% 0.04 84);
+  --color-notice-ink: oklch(34% 0.07 70);
+  --color-notice-strong: oklch(24% 0.07 66);
+  --color-notice-rule: oklch(74% 0.1 80);
+  --color-danger: oklch(45% 0.16 27);
+  --color-danger-bg: oklch(96.5% 0.028 25);
+  --color-danger-rule: oklch(76% 0.1 25);
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px oklch(30% 0.02 245 / 0.05), 0 14px 34px oklch(30% 0.02 245 / 0.07);
+  --shadow-chip: 0 6px 18px oklch(35% 0.03 245 / 0.08);
+  --shadow-pop: 0 18px 44px oklch(30% 0.03 245 / 0.16);
+  --shadow-btn: 0 10px 24px oklch(60% 0.18 128 / 0.26);
+  --shadow-wb: 0 1px 2px oklch(30% 0.02 245 / 0.06), 0 24px 52px oklch(30% 0.02 245 / 0.10);
+
+  /* Workbench: soft desk-lamp glow behind the Three.js field (lime signal, very quiet) */
+  --color-wb-glow: oklch(85.5% 0.2 128 / 0.08);
+
+  /* WebGL palette (parsed by three.js from computed styles) */
+  --gl-paper: #f1f5f8;
+  --gl-point-lo: #b9c7d4;
+  --gl-point-mid: #71889c;
+  --gl-point-hi: #17293a;
+  --gl-sweep: #2b7f70;
+  --gl-accent: #6f9f08;
+  --gl-ambient: #7c93a8;
+
+  /* Type */
+  --font-display: "Geologica Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Geologica Variable", ui-sans-serif, system-ui, sans-serif;
+  --display-weight: 300;
+  --tracking-display: -0.035em;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-ms: 16px;
+  --text-md: 17px;
+  --text-lg: 20px;
+  --text-xl: 26px;
+  --text-2xl: 34px;
+  --text-3xl: 44px;
+  --text-display: clamp(38px, 4.6vw, 64px);
+  --text-statement: clamp(28px, 3vw, 40px);
+
+  /* Space and shape */
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 48px;
+  --space-3xl: 72px;
+  --container: 1240px;
+  --gutter: clamp(18px, 3.2vw, 40px);
+  --radius-card: 4px;
+  --radius-pill: 999px;
+  --rule-hair: 1px;
+  --tick: 10px;
+  --control-h: 44px;
+  --control-h-lg: 48px;
+  --header-h: 72px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --dur-short: 180ms;
+  --dur-med: 240ms;
+
+  /* Layers */
+  --z-progress: 70;
+  --z-header: 50;
+  --z-skip: 80;
+  --z-viewer: 100;
+}
