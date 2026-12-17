@@ -12,7 +12,8 @@ and ``QDRANT_PRIORITY=cloud``.
 
 Surface
 -------
-    GET  /                            product UI (app/static/index.html)
+    GET  /                            product UI (built TypeScript app at app/static/index.html)
+    GET  /assets/*                   built frontend assets (JS, CSS, fonts)
     GET  /api/status                  index/provider status for the UI footer
     GET  /api/studies                 dropdown data for dataset studies
     GET  /api/studies/{study_id}      dataset labels, report and images
@@ -24,7 +25,7 @@ Surface
     GET  /api/ask/confidence/{id}     poll a background RAGAS confidence job
 
 Test-only surface (responses carry ``X-Test-Only: true``):
-    GET  /test/         manual diagnostics page (app/static/test.html)
+    GET  /test/         manual diagnostics page (app/static/test/index.html)
     GET  /test/health   index/provider diagnostics read by that page
 
 ``ENABLE_TEST_UI=false`` makes every ``/test/*`` route return 404; the product
@@ -66,6 +67,7 @@ from fastapi.responses import (
     RedirectResponse,
     StreamingResponse,
 )
+from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -109,7 +111,8 @@ logger = logging.getLogger("thoraxrag.api")
 ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = Path(__file__).resolve().parent
 UI_PAGE_PATH = APP_DIR / "static" / "index.html"
-TEST_PAGE_PATH = APP_DIR / "static" / "test.html"
+TEST_PAGE_PATH = APP_DIR / "static" / "test" / "index.html"
+ASSETS_DIR = APP_DIR / "static" / "assets"
 DATA_ROOT = ROOT / "data"
 PROJECTION_CSV = ROOT / "results" / "projection.csv"
 
@@ -358,6 +361,10 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+# Hashed frontend bundles written by `npm run build` in frontend/ (Vite -> app/static).
+if ASSETS_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 
 _cors_origins = get_cors_origins()
 if _cors_origins:
