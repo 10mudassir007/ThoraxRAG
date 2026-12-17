@@ -7,9 +7,14 @@ import pandas as pd
 from src.data.build_hand_check import COLUMNS, TRACKED_FINDINGS, build_hand_check
 from src.data.score_hand_check import summarize_hand_check
 
+STUDIES_PARQUET = Path("data/processed/studies.parquet")
+# Minimal committed subset so the builder test runs in CI without the full data.
+FIXTURE_PARQUET = Path(__file__).parent / "fixtures" / "studies.parquet"
+STUDIES_PATH = STUDIES_PARQUET if STUDIES_PARQUET.is_file() else FIXTURE_PARQUET
+
 
 def test_build_hand_check_structure_and_counts() -> None:
-    studies = pd.read_parquet("data/processed/studies.parquet")
+    studies = pd.read_parquet(STUDIES_PATH)
     hc = build_hand_check(studies, seed=42)
 
     assert len(hc) == 51

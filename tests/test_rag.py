@@ -588,6 +588,9 @@ def _stream_events(monkeypatch, chunks: list[str]) -> list[dict]:
         result = pipeline._base_result(question, CORPUS)
         return pipeline._Prepared(result, {}, [], False)
 
+    # ask_stream loads the corpus before preparing the query; stub it so the
+    # streaming contract is tested without the gitignored IU X-Ray data.
+    monkeypatch.setattr(pipeline, "get_corpus", lambda: CORPUS)
     monkeypatch.setattr(pipeline, "_prepare", fake_prepare)
     monkeypatch.setattr(
         pipeline, "start_llm_stream", lambda _q, _c: ("gemini", None, iter(chunks))

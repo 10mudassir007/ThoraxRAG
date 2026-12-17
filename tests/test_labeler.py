@@ -1,8 +1,16 @@
 """Unit tests for Batch 1 of the negation-aware MeSH + text labeler."""
 
+from pathlib import Path
+
 import pandas as pd
 
 from src.data.labeler import label_dataframe, label_study
+
+STUDIES_PARQUET = Path("data/processed/studies.parquet")
+# Minimal committed subset (117 studies) so dataset regression cases run in CI,
+# where the gitignored IU X-Ray data is absent.
+FIXTURE_PARQUET = Path(__file__).parent / "fixtures" / "studies.parquet"
+STUDIES_PATH = STUDIES_PARQUET if STUDIES_PARQUET.is_file() else FIXTURE_PARQUET
 
 
 def test_clause_negation_and_non_negating_stability() -> None:
@@ -50,7 +58,7 @@ def test_device_only_and_redacted_devices() -> None:
 
 
 def test_required_dataset_cases() -> None:
-    studies = pd.read_parquet("data/processed/studies.parquet")
+    studies = pd.read_parquet(STUDIES_PATH)
     by_id = studies.set_index("study_id")
 
     # 1. CXR3707 adds opacity_consolidation, tagged hedged.
@@ -140,7 +148,7 @@ def test_wnl_negation_and_abdominal_granuloma_exclusion() -> None:
 
 
 def test_cxr3170_suppression_and_batch3_traps() -> None:
-    studies = pd.read_parquet("data/processed/studies.parquet").set_index("study_id")
+    studies = pd.read_parquet(STUDIES_PATH).set_index("study_id")
 
     # CXR3170 suppresses only text-added pleural_effusion_or_blunting, keeps MeSH tortuous_aorta.
     r3170 = studies.loc["CXR3170"]
