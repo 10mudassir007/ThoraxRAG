@@ -7,6 +7,7 @@ Pure numpy/scipy synthesis, no samples. Output: assets/music.wav -> assets/music
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import wave
 
@@ -67,9 +68,9 @@ def env_adsr(n, a, d, s, r, curve=2.0):
 
 def pan_stereo(sig, pan=0.0, width=0.0):
     p = float(np.clip(pan, -1, 1))
-    l = np.cos((p + 1) * np.pi / 4)
-    r = np.sin((p + 1) * np.pi / 4)
-    out = np.stack([sig * l, sig * r], axis=1)
+    gain_l = np.cos((p + 1) * np.pi / 4)
+    gain_r = np.sin((p + 1) * np.pi / 4)
+    out = np.stack([sig * gain_l, sig * gain_r], axis=1)
     if width > 0:
         d = int((0.007 + 0.005 * abs(p)) * SR * width)
         if d > 0 and d < len(sig):
@@ -342,14 +343,20 @@ with wave.open(wav_path, "wb") as w:
     w.setframerate(SR)
     w.writeframes(pcm.tobytes())
 
-subprocess.run([
-    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", wav_path,
-    "-codec:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-    "-t", "35.000", "-id3v2_version", "3",
-    "-metadata", "title=ThoraxRAG - Through the aperture",
-    "-metadata", "artist=Original synthesized bed (numpy/scipy)",
-    mp3_path,
-], check=True)
+ffmpeg = shutil.which("ffmpeg")
+if ffmpeg is None:
+    raise SystemExit("ffmpeg not found on PATH; install it to encode the mp3")
+subprocess.run(  # noqa: S603 -- fixed argv, no shell, resolved executable path
+    [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", wav_path,
+        "-codec:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        "-t", "35.000", "-id3v2_version", "3",
+        "-metadata", "title=ThoraxRAG - Through the aperture",
+        "-metadata", "artist=Original synthesized bed (numpy/scipy)",
+        mp3_path,
+    ],
+    check=True,
+)
 os.remove(wav_path)
 
 def db(x):

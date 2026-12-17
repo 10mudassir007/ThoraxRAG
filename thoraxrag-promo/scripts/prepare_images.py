@@ -1,5 +1,7 @@
-﻿from PIL import Image, ImageOps
-import os
+﻿import os
+
+from PIL import Image, ImageOps
+
 mapping = {
  'query-frontal.jpg':'CXR145_IM-0290-1001',
  'query-lateral.jpg':'CXR145_IM-0290-2001',
