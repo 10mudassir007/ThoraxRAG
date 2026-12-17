@@ -1,0 +1,319 @@
+<div id="stage">
+  <div id="bg">
+    <div class="bloom b1"></div>
+    <div class="bloom b2"></div>
+    <div class="bloom b3"></div>
+    <div class="bg-vign"></div>
+  </div>
+
+  <!-- giant ghost aperture rings, two parallax layers (background motion language) -->
+  <svg id="ghostA" class="ghost" viewBox="0 0 1920 1080" aria-hidden="true">
+    <circle cx="960" cy="540" r="812" fill="none" stroke="#b9c7d4" stroke-opacity=".20" stroke-width="1.6" stroke-dasharray="2 26" stroke-linecap="round"/>
+    <circle cx="960" cy="540" r="648" fill="none" stroke="#b9c7d4" stroke-opacity=".14" stroke-width="1.4" stroke-dasharray="1 15" stroke-linecap="round"/>
+    <circle cx="960" cy="540" r="512" fill="none" stroke="#46987e" stroke-opacity=".20" stroke-width="1.4"/>
+    <circle cx="960" cy="540" r="388" fill="none" stroke="#b9c7d4" stroke-opacity=".12" stroke-width="1.4" stroke-dasharray="36 22"/>
+    <circle cx="960" cy="540" r="1046" fill="none" stroke="#b9c7d4" stroke-opacity=".10" stroke-width="1.4" stroke-dasharray="2 34" stroke-linecap="round"/>
+  </svg>
+  <svg id="ghostB" class="ghost" viewBox="0 0 1920 1080" aria-hidden="true">
+    <circle cx="960" cy="540" r="724" fill="none" stroke="#46987e" stroke-opacity=".16" stroke-width="2" stroke-dasharray="52 26 3 26"/>
+    <circle cx="960" cy="540" r="906" fill="none" stroke="#b9c7d4" stroke-opacity=".10" stroke-width="1.4"/>
+    <circle cx="960" cy="540" r="432" fill="none" stroke="#a9e73f" stroke-opacity=".10" stroke-width="1.6" stroke-dasharray="2 38" stroke-linecap="round"/>
+    <path d="M960 36v58M960 986v58M456 540h58M1406 540h58" stroke="#b9c7d4" stroke-opacity=".22" stroke-width="1.6" stroke-linecap="round"/>
+  </svg>
+
+  <div id="world">
+    <!-- ============ WORLD A : film plate → 17-axis aperture → portal ============ -->
+    <div id="worldA">
+      <div id="filmStage">
+        <div class="film-halo"></div>
+        <div class="film-rail rail-l"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="film-rail rail-r"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="film">
+          <img class="film-img" src="assets/query-frontal.jpg" alt="">
+          <i class="fc fc-tl"></i><i class="fc fc-tr"></i><i class="fc fc-bl"></i><i class="fc fc-br"></i>
+          <div class="film-gloss"></div>
+          <div class="film-cross"><i></i><i></i></div>
+        </div>
+        <div class="film-tag">CXR145 · frontal</div>
+      </div>
+
+      <div id="dotOpen"></div>
+
+      <div id="aperture">
+        <svg id="apSvg" viewBox="-550 -550 1100 1100" aria-hidden="true">
+          <circle class="ap-ring ring-rim" r="486"/>
+          <circle class="ap-ring ring-outer" r="440"/>
+          <circle class="ap-ring ring-mid" r="345"/>
+          <circle class="ap-ring ring-inner" r="250"/>
+          <g id="apDots"></g>
+          <g id="apLabels"></g>
+        </svg>
+      </div>
+
+      <div id="portal">
+        <i class="portal-rim"></i>
+        <i class="portal-turb"></i>
+        <i class="portal-core"></i>
+      </div>
+
+      <div id="h1wrap">
+        <div class="world-label" id="wl1">3,851 studies · IU X-Ray</div>
+        <h1 class="hero" id="h1">
+          <span class="ln"><span class="txt">One chest</span></span>
+          <span class="ln"><span class="txt">X-ray.</span></span>
+        </h1>
+      </div>
+
+      <div id="h2wrap">
+        <div class="world-label" id="wl2">proj-v1 · 17 label axes</div>
+        <h1 class="hero" id="h2">
+          <span class="ln"><span class="txt">17 tracked</span></span>
+          <span class="ln"><span class="txt">findings give it</span></span>
+          <span class="ln"><span class="txt">coordinates.</span></span>
+        </h1>
+      </div>
+    </div>
+
+    <!-- ============ WORLD B : the paper workbench ============ -->
+    <div id="worldB">
+      <div id="wb">
+        <header class="wb-head">
+          <div class="brand">
+            <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><g class="brand-dots"></g></svg>
+            <span class="brand-name">ThoraxRAG</span>
+          </div>
+          <span class="brand-sub">Similar-case retrieval over IU X-Ray</span>
+          <div class="pills">
+            <span class="pill">For clinical use only</span>
+            <span class="pill pill--live"><i></i>Live</span>
+          </div>
+        </header>
+
+        <div class="banner">Supervised clinical decision support. Similarity scores are not probabilities. Labels and reports belong to the retrieved cases, not to the query image.</div>
+
+        <nav class="tabs">
+          <div class="tab" id="tabDataset">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7" ry="3"/><path d="M5 5.5v6c0 1.66 3.13 3 7 3s7-1.34 7-3v-6"/><path d="M5 11.5v6c0 1.66 3.13 3 7 3s7-1.34 7-3v-6"/></svg>
+            <div><div class="tab-t" id="tabT1">Dataset study</div><div class="tab-h">Pick from IU X-Ray</div></div>
+          </div>
+          <div class="tab" id="tabUpload">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/></svg>
+            <div><div class="tab-t" id="tabT2">Upload images</div><div class="tab-h">Frontal or lateral</div></div>
+          </div>
+          <div class="tab" id="tabAsk">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v11H9.5L4 20V5.5z"/><path d="M8 9.5h8M8 12.8h5.5"/></svg>
+            <div><div class="tab-t" id="tabT3">Ask a question</div><div class="tab-h">Cited answer</div></div>
+          </div>
+          <div id="tabLine"></div>
+        </nav>
+
+        <main class="wb-content">
+          <!-- ===== control deck ===== -->
+          <aside class="deck">
+            <div class="deck-in" id="deckDataset">
+              <div class="field">
+                <label class="flabel">Filter dataset studies</label>
+                <div class="input-wrap">
+                  <input class="input" value="CXR145" readonly aria-label="Filter dataset studies">
+                  <svg class="input-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+                </div>
+              </div>
+              <div class="row-find">
+                <div class="field kfield"><label class="flabel">Results k</label><div class="input input--k">10</div></div>
+                <button class="btn" id="btnFind">Find similar cases</button>
+              </div>
+              <p class="hint">The query study is excluded from its own results. Labels and report are shown for comparison only.</p>
+              <div class="rule"></div>
+
+              <div class="qcard">
+                <div class="qcard-top">
+                  <div class="qcard-id">
+                    <div class="qtitle">Query study <b>CXR145</b></div>
+                    <div class="qpill">From the IU X-Ray dataset</div>
+                  </div>
+                  <div class="qthumbs">
+                    <figure><img src="assets/query-frontal.jpg" alt=""><figcaption>frontal</figcaption></figure>
+                    <figure><img src="assets/query-lateral.jpg" alt=""><figcaption>lateral</figcaption></figure>
+                  </div>
+                </div>
+                <div class="qchips">
+                  <span class="chip chip--shared">✓ Opacity / consolidation</span>
+                  <span class="chip chip--shared">✓ Pleural effusion / blunting</span>
+                </div>
+                <div class="report">
+                  <div class="r-term">Findings</div>
+                  <div class="r-desc">Right costophrenic is blunted. In the left lower lobe a patchy infiltrate is present. The pulmonary are normal.</div>
+                  <div class="r-term">Impression</div>
+                  <div class="r-desc">Large right pleural effusion and patchy left lower lobe airspace disease.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="deck-in" id="deckAsk">
+              <div class="da-head"><i class="dot-lime"></i><span class="da-title">Ask a question</span><span class="da-sub">Grounded, cited answer</span></div>
+              <div class="field">
+                <label class="flabel">Question</label>
+                <div class="textarea" id="qbox">
+                  <span class="ta-ph" id="qPh">e.g. Do similar cases to this study also show a pleural effusion?</span>
+                  <span class="ta-typed" id="qType"></span><i class="caret" id="qCaret"></i>
+                </div>
+              </div>
+              <div class="field">
+                <label class="flabel">Optional dataset study</label>
+                <div class="input-wrap">
+                  <input class="input" value="CXR145" readonly aria-label="Optional dataset study">
+                  <svg class="input-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+                </div>
+              </div>
+              <div class="up-row">
+                <div class="upbox"><span class="up-l">Frontal image (optional)</span><span class="up-a">+ Add</span></div>
+                <div class="upbox"><span class="up-l">Lateral image (optional)</span><span class="up-a">+ Add</span></div>
+              </div>
+              <div class="ask-row">
+                <label class="check"><i></i>Show answer as it is written</label>
+                <button class="btn btn--ask" id="btnAsk">Ask</button>
+              </div>
+              <p class="hint">Generated from the retrieved evidence and verified before display.</p>
+            </div>
+          </aside>
+
+          <!-- ===== right panel ===== -->
+          <section class="panel">
+            <!-- results -->
+            <div class="panel-in" id="resultsPanel">
+              <div class="res-head">
+                <div class="res-titles">
+                  <div class="rt rt--empty" id="rtEmpty">Similar cases</div>
+                  <div class="rt rt--search" id="rtSearch"><i class="spin"></i>Searching<span class="dots"><i>.</i><i>.</i><i>.</i></span></div>
+                  <div class="rt rt--done" id="rtDone">Top 10 similar cases for <b>CXR145</b></div>
+                </div>
+                <div class="res-legend" id="resLegend">
+                  <span class="chip chip--shared chip--mini">✓ shared with the query study</span>
+                  <span class="chip chip--mini chip--plain">Ranked by label-profile similarity</span>
+                </div>
+              </div>
+              <div class="cards" id="cards">
+                <div class="skeleton" id="skeleton">
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                  <div class="sk"><i class="sk-t"></i><div class="sk-b"><i class="sk-l w1"></i><i class="sk-l w2"></i><i class="sk-l w3"></i></div></div>
+                </div>
+                <div id="cardGrid"></div>
+              </div>
+            </div>
+
+            <!-- grounded answer + retrieved evidence -->
+            <div class="panel-in" id="askPanel">
+              <div class="answer-card" id="answerCard">
+                <div class="ans-head">
+                  <div class="ans-title"><i class="dot-lime"></i>Grounded answer</div>
+                  <div class="ans-meta">
+                    <span class="pill pill--mini">Query CXR145</span>
+                    <span class="verifier" id="verifier">
+                      <i class="v-ic" id="vIc"><b class="v-tick" id="vTick"></b></i>
+                      <span class="v-txt" id="vWait">Verifying citations…</span>
+                      <span class="v-txt v-ok" id="vOk">Citations 1.000 · numeric 1.000</span>
+                    </span>
+                  </div>
+                </div>
+                <p class="ans-text" id="ansText"></p>
+                <div class="ans-bars">
+                  <div class="bar-row">
+                    <span class="bar-l">Top 10 similar cases</span>
+                    <span class="bar-track"><i class="bar-fill bar-fill--top" id="barTop"></i></span>
+                    <span class="bar-v bar-v--lime">40.0%</span>
+                  </div>
+                  <div class="bar-row">
+                    <span class="bar-l">Corpus base rate</span>
+                    <span class="bar-track"><i class="bar-fill bar-fill--base" id="barBase"></i></span>
+                    <span class="bar-v">5.4%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ev-block" id="evBlock">
+                <div class="ev-head">
+                  <div class="ev-title">Retrieved evidence</div>
+                  <div class="ev-hint">Counts here are evidence about visually similar past cases.</div>
+                </div>
+                <div class="ev-body">
+                  <div class="ev-cases">
+                    <div class="ev-card" id="ev2752" data-id="CXR2752">
+                      <i class="ec ec-tl"></i><i class="ec ec-tr"></i><i class="ec ec-bl"></i><i class="ec ec-br"></i>
+                      <div class="ev-thumb"><img src="assets/c2752.jpg" alt=""></div>
+                      <div class="ev-id">CXR2752</div>
+                      <div class="ev-meta">Rank 2 · sim 0.9309</div>
+                      <div class="ev-chip"><span class="chip chip--shared">✓ Pleural effusion</span></div>
+                    </div>
+                    <div class="ev-card" id="ev1494" data-id="CXR1494">
+                      <i class="ec ec-tl"></i><i class="ec ec-tr"></i><i class="ec ec-bl"></i><i class="ec ec-br"></i>
+                      <div class="ev-thumb"><img src="assets/c1494.jpg" alt=""></div>
+                      <div class="ev-id">CXR1494</div>
+                      <div class="ev-meta">Rank 3 · sim 0.9245</div>
+                      <div class="ev-chip"><span class="chip chip--shared">✓ Pleural effusion</span></div>
+                    </div>
+                    <div class="ev-card" id="ev2957" data-id="CXR2957">
+                      <i class="ec ec-tl"></i><i class="ec ec-tr"></i><i class="ec ec-bl"></i><i class="ec ec-br"></i>
+                      <div class="ev-thumb"><img src="assets/c2957.jpg" alt=""></div>
+                      <div class="ev-id">CXR2957</div>
+                      <div class="ev-meta">Rank 9 · sim 0.8945</div>
+                      <div class="ev-chip"><span class="chip chip--shared">✓ Pleural effusion</span></div>
+                    </div>
+                    <div class="ev-card" id="ev3116" data-id="CXR3116">
+                      <i class="ec ec-tl"></i><i class="ec ec-tr"></i><i class="ec ec-bl"></i><i class="ec ec-br"></i>
+                      <div class="ev-thumb"><img src="assets/c3116.jpg" alt=""></div>
+                      <div class="ev-id">CXR3116</div>
+                      <div class="ev-meta">Rank 10 · sim 0.8942</div>
+                      <div class="ev-chip"><span class="chip chip--shared">✓ Pleural effusion</span></div>
+                    </div>
+                  </div>
+                  <div class="ev-table">
+                    <div class="ev-tr ev-tr--head"><span>Label</span><span>Top 10 retrieved</span><span>Corpus base rate</span></div>
+                    <div class="ev-tr">
+                      <div class="ev-cell ev-cell--label">Pleural effusion / blunting</div>
+                      <div class="ev-cell ev-cell--got"><b>4 / 10</b><em>40.0%</em></div>
+                      <div class="ev-cell ev-cell--base">5.4%</div>
+                      <div class="ev-bar"><i style="width:40%"></i><b style="left:5.4%"></b></div>
+                    </div>
+                    <div class="ev-tr">
+                      <div class="ev-cell ev-cell--label">Opacity / consolidation</div>
+                      <div class="ev-cell ev-cell--got"><b>7 / 10</b><em>70.0%</em></div>
+                      <div class="ev-cell ev-cell--base">12.2%</div>
+                      <div class="ev-bar"><i style="width:70%"></i><b style="left:12.2%"></b></div>
+                    </div>
+                    <div class="ev-tr">
+                      <div class="ev-cell ev-cell--label">Atelectasis</div>
+                      <div class="ev-cell ev-cell--got"><b>8 / 10</b><em>80.0%</em></div>
+                      <div class="ev-cell ev-cell--base">10.1%</div>
+                      <div class="ev-bar"><i style="width:80%"></i><b style="left:10.1%"></b></div>
+                    </div>
+                    <div class="ev-foot">Bars: share of the 10 similar cases (lime) against corpus base rate (tick).</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <footer class="wb-foot">
+          <span>Query→results similarity is model-space cosine, not a probability. Labels shown belong to the retrieved cases.</span>
+          <span>proj-v1 · Qdrant · 3,851 image-backed studies · 17 tracked labels</span>
+        </footer>
+      </div>
+
+      <!-- pointer, kept inside the camera world so it zooms with the UI -->
+      <div id="cursor">
+        <svg viewBox="0 0 34 40" aria-hidden="true"><path d="M4.5 3.2 L4.5 31.6 L11.9 25.2 L16.9 36.6 L21.4 34.6 L16.6 23.6 L26.6 23.2 Z" fill="#fcfefe" stroke="#0e1824" stroke-width="2.2" stroke-linejoin="round"/></svg>
+      </div>
+      <div id="cursorRing"></div>
+    </div>
+  </div>
+
+  <div id="flash"></div>

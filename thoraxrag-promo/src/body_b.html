@@ -1,0 +1,68 @@
+
+  <!-- act 4 display line, held in the dark band above the framed sheet -->
+  <div id="h3wrap">
+    <div class="world-label" id="wl3">Top 10 similar cases · ranked by label profile</div>
+    <h1 class="hero" id="h3">
+      <span class="ln"><span class="txt">Closest cases,</span></span>
+      <span class="ln"><span class="txt">ranked by label profile.</span></span>
+    </h1>
+  </div>
+
+  <!-- act 5 display line, held in the ink band above the tab-zoomed workbench -->
+  <div id="h4wrap">
+    <div class="world-label" id="wl4">Ask a question · grounded, cited answer</div>
+    <h1 class="hero" id="h4">
+      <span class="ln"><span class="txt">Now ask in your own words.</span></span>
+    </h1>
+  </div>
+
+  <!-- act 6 display line, held in the ink band above the grounded answer -->
+  <div id="h6wrap">
+    <div class="world-label" id="wl6">Grounded answer · 4 of 10 similar cases</div>
+    <h1 class="hero" id="h6">
+      <span class="ln"><span class="txt">Every sentence cites a case you can open.</span></span>
+    </h1>
+  </div>
+
+  <!-- world stat line (act 7) -->
+  <div id="proof">
+    <div class="proof-label" id="proofLabel">Held-out top-10 label sharing · 3,851 studies · 17 tracked labels</div>
+    <div class="proof-line" id="proofLine">
+      <span class="pf-words" id="pfW1">Top-10 label sharing</span>
+      <span class="pf-num pf-num--lime" id="pfNum1">21.60%</span>
+      <span class="pf-dot">·</span>
+      <span class="pf-words pf-words--dim" id="pfW2">chance</span>
+      <span class="pf-num pf-num--steel" id="pfNum2">9.52%</span>
+    </div>
+    <div class="proof-rule"><i id="proofRule"></i></div>
+  </div>
+
+  <!-- closing: sheet collapses to the lime point, rings close into the 17-dot mark -->
+  <div id="closeLayer">
+    <div id="dotClose"></div>
+    <div id="markWrap">
+      <svg id="markSvg" viewBox="-100 -100 200 200" aria-hidden="true">
+        <circle class="mk-ring mk-ring--outer" r="74"/>
+        <circle class="mk-ring mk-ring--inner" r="42"/>
+        <circle class="mk-orbit" r="64" stroke-dasharray="1 7"/>
+        <g id="mkDots"></g>
+        <circle id="mkCore" r="10"/>
+      </svg>
+      <div id="wordmark">ThoraxRAG</div>
+      <div id="tagline">Similar cases. Cited evidence.</div>
+    </div>
+  </div>
+
+  <div id="vignette"></div>
+  <canvas id="grain" width="1920" height="1080"></canvas>
+</div>
+
+<div id="ui">
+  <button id="btn-play">Play</button><button id="btn-restart">Restart</button>
+  <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
+  <span id="clock">0.00s</span>
+</div>
+
+<audio id="music" src="assets/music.mp3" preload="auto"></audio>
+
+<!--APP_SCRIPT-->
