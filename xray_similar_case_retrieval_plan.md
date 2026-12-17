@@ -20,7 +20,7 @@ A junior doctor, resident, or radiology trainee looks at a chest X-ray and wants
 
 | Item | Decision |
 |---|---|
-| Compute | CPU only. No local GPU needed |
+| Compute | No local GPU needed |
 | Dataset size | About 4k reports, 7k images (IU X-Ray). Optional extension with ROCOv2 subsample |
 | Vector DB | Qdrant (local Docker or Qdrant Cloud free tier) |
 | Embeddings | BiomedCLIP (image and text) on CPU |

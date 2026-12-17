@@ -8,7 +8,7 @@ This project uses chest X-ray images paired with radiology reports for a similar
 - **Contents:** ~3,955 radiology reports and ~7,470 chest X-ray images (frontal and lateral views per study).
 - **Report fields (XML):** comparison, indication, findings, impression, and MeSH-style tags; each report is linked to its associated image file names and view type.
 - **Download artifacts:** `NLMCXR_png.tgz` (images) and `NLMCXR_reports.tgz` (reports).
-- **Why this dataset:** open access (no credentialing wait), small enough for CPU-only experimentation, and reports are paired with images.
+- **Why this dataset:** open access (no credentialing wait), small enough for experimentation, and reports are paired with images.
 
 > Before downloading, verify the current Open-i/Kaggle links and the dataset terms of use.
 

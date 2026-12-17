@@ -12,7 +12,7 @@ It does **not** diagnose, triage, recommend treatment, or replace a radiologist,
 
 ## What it is
 
-ThoraxRAG is a CPU-only retrieval pipeline over **IU X-Ray** (Open-i / Indiana University Chest X-ray Collection):
+ThoraxRAG is a retrieval pipeline over **IU X-Ray** (Open-i / Indiana University Chest X-ray Collection):
 
 - **Images** are embedded with **BiomedCLIP** (`microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224`) on CPU.
 - A study is represented by the normalized mean of its frontal/lateral image embeddings.
@@ -162,13 +162,14 @@ Each result has `study_id`, `score`, `labels`, `fold`, `findings`, `impression`,
 
 | Route | Surface |
 |---|---|
-| `GET /` | product UI (`app/static/index.html`) |
+| `GET /` | product UI (built TypeScript app: `app/static/index.html`) |
+| `GET /assets/*` | built frontend bundles (JS, CSS, fonts) from `app/static/assets/` |
 | `GET /api/status` | index/provider status for the UI footer |
 | `GET /api/studies`, `GET /api/studies/{study_id}` | API |
 | `POST /api/search/study`, `POST /api/search/images` | API |
 | `GET /api/images/{image_id}` | API |
 | `POST /api/ask`, `POST /api/ask/stream`, `GET /api/ask/confidence/{job_id}` | API |
-| `GET /test/`, `GET /test/health` | test-only diagnostics page (`app/static/test.html`) and its diagnostics |
+| `GET /test/`, `GET /test/health` | test-only diagnostics page (`app/static/test/index.html`) and its diagnostics |
 
 Only the `/test` routes carry `X-Test-Only: true`; `/` and `/api/*` responses do not. `ENABLE_TEST_UI=false` makes `/test`, `/test/` and `/test/health` return `404` while leaving `/` and every `/api/*` route working.
 
@@ -199,6 +200,16 @@ The page has three modes:
 - **Ask a question** — ask about similar cases, optionally with a dataset study ID or one or two images. The answer cites retrieved cases as links to their cards, and each retrieved section shows its own label counts next to the corpus base rate. With **Stream answer** checked (the default), the UI consumes `POST /api/ask/stream` and renders the verified answer as tokens arrive; if the stream drops, it falls back to `POST /api/ask`.
 
 Rank is shown prominently on every card. Scores are labeled **similarity in model space, not a probability**. The fixed banner reads: *"ThoraxRAG — clinical decision support. Retrieves similar past cases from IU X-Ray for review by a qualified clinician. It does not diagnose; expert review is required. Labels shown belong to the retrieved cases, not to your image."* The footer shows the active Qdrant target, `index_version`, and the held-out top-10 label-sharing statistic: *"For a query showing finding L, on average 21.6% of the top 10 results also carry L (chance: 9.5%)."* Both percentages are read live from `results/projection.csv`; the footer metadata comes from `GET /api/status`. The dataset-study mode re-projects the query with the all-data model, so its query vector is in-sample; see the limitation above.
+
+The UI is written in TypeScript in `frontend/` (Vite + React 19 + Three.js + GSAP) and built into `app/static/` (`index.html`, `test/index.html`, `assets/`). To rebuild after changing the source:
+
+```bash
+cd frontend
+npm install
+npm run build        # tsc --noEmit && vite build -> app/static/
+```
+
+For hot-reload development, run `npm run dev` in `frontend/` (proxies `/api` and `/test/health` to `THORAXRAG_API`, default `http://127.0.0.1:7860`).
 
 The Vercel deployment path (static product UI at `/` + BFF proxy at `/api/*`) is documented in [`Setup_Cloud_Guide.md`](Setup_Cloud_Guide.md). For local verification, `node scripts/proxy_local.mjs` runs the real `api/proxy.js` handler with the `vercel.json` rewrites, and `scripts/e2e_live.py` runs a live HTTP matrix either directly (`--api-key ... --expect-auth --stream`) or through the proxy (`--via-proxy --stream`).
 
@@ -313,7 +324,7 @@ The image arm scores candidates by their report text against the question (label
 
 ### Performance
 
-Measured on the CPU-only dev box (Ryzen 5 PRO 5650U) for one study-mode query with both arms; single sample, so LLM latency varies. Full numbers are in `results/perf_single_query.json`.
+Measured on the dev box (Ryzen 5 PRO 5650U) for one study-mode query with both arms; single sample, so LLM latency varies. Full numbers are in `results/perf_single_query.json`.
 
 | Configuration | Warm answer | Breakdown |
 |---|---:|---|
@@ -390,17 +401,18 @@ src/search.py      image(s) -> study vector -> projection -> Qdrant search
 app/main.py        FastAPI service: product UI at /, /api/* routes, test-only /test/ and /test/health
 app/security.py    shared API-key check + per-IP rate limiting (demo identity, no accounts)
 app/observability.py structured JSONL access log (logs/access.jsonl) with request_id
-app/static/        product UI (index.html at /) and test-only diagnostics page (test.html at /test/)
+frontend/          TypeScript source (Vite + React 19 + Three.js + GSAP); builds into app/static/
+app/static/        built UI: index.html at /, test/index.html at /test/, hashed assets/ bundles
 src/trace.py       request-id context shared by the API and the RAG audit log
 api/proxy.js       Vercel BFF proxy: allow-listed api/* targets, server-side key, SSE pass-through
-vercel.json        Vercel rewrites (/, /api/*) and security headers
+vercel.json        Vercel rewrites (/, /assets/*, /api/*) and security headers
 scripts/           e2e_live.py live HTTP matrix; proxy_local.mjs local Vercel-like proxy harness
 models/            proj-v1 query models, view classifier, report-v1 centering mean
 results/           frozen evaluation CSVs (including rag_eval.csv, ragas_eval.csv)
 logs/              rag.jsonl + access.jsonl (gitignored; raw content opt-in)
 configs/           paths and tracked label taxonomy
 tests/             parsing, labeling, RAG, API, in-process E2E and proxy tests
-.github/workflows/ CI: ruff + pytest (including E2E) and Node proxy tests
+.github/workflows/ CI: ruff + pytest (including E2E), frontend typecheck/build, and Node proxy tests
 ```
 
 See [`PROJECT_STATUS.md`](PROJECT_STATUS.md) for the full status, headline metrics, inventory, and roadmap, and [`xray_similar_case_retrieval_plan.md`](xray_similar_case_retrieval_plan.md) for the original protocol and extensions.
