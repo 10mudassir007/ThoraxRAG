@@ -1,0 +1,11 @@
+# Local-only heavy directories, never uploaded to Vercel
+.venv/
+data/
+models/
+logs/
+results/
+thoraxrag-promo/
+frontend/node_modules/
+.pytest_cache/
+**/__pycache__/
+.agents/
