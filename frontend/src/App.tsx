@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import type { Mode, StatusResponse, StudyListItem } from "./lib/types";
-import { errorMessage, getStatus, getStudies } from "./lib/api";
+import {
+  errorMessage,
+  getStatus,
+  getStudies,
+  isDemoMode,
+  subscribeDemoMode,
+} from "./lib/api";
 import { AmbientField } from "./components/AmbientField";
 import { Footer } from "./components/Footer";
 import { Hero } from "./components/Hero";
@@ -16,9 +22,12 @@ export default function App() {
   const [studies, setStudies] = useState<StudyListItem[]>([]);
   const [bootState, setBootState] = useState<BootState>("loading");
   const [bootError, setBootError] = useState<string | null>(null);
+  const [demo, setDemo] = useState(isDemoMode());
   const [mode, setMode] = useState<Mode>("study");
 
   useMagneticButtons();
+
+  useEffect(() => subscribeDemoMode(setDemo), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -56,7 +65,15 @@ export default function App() {
         Skip to workbench
       </a>
 
-      <SiteHeader state={bootState} />
+      <SiteHeader state={bootState} demo={demo} />
+
+      {demo ? (
+        <div className="demo-banner" role="status">
+          <span className="demo-banner__dot" aria-hidden="true" />
+          API unavailable — showing bundled static demo data. Retrieval and answers are not
+          live.
+        </div>
+      ) : null}
 
       <main className="page__main" id="main">
         <Hero onChooseMode={setMode} />

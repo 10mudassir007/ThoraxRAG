@@ -208,6 +208,16 @@ main:focus {
   background: var(--color-accent-soft);
 }
 
+.pill--demo {
+  color: var(--color-ink-2);
+  box-shadow: inset 0 0 0 var(--rule-hair) var(--color-rule-2);
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    var(--color-rule) 5px 6px
+  );
+}
+
 .pill--signal {
   color: var(--color-accent-ink);
   background: var(--color-accent);

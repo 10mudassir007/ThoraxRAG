@@ -134,6 +134,34 @@
   flex-wrap: wrap;
 }
 
+/* ---------- Static demo banner (API unavailable) ---------- */
+
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin: 10px auto 0;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  text-align: center;
+  color: var(--color-ink-2);
+  background: var(--color-accent-soft);
+  box-shadow: inset 0 0 0 var(--rule-hair) var(--color-accent-rule);
+}
+
+.demo-banner__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-link);
+  flex: none;
+}
+
 /* ---------- Hero (Stage) ---------- */
 
 .hero {

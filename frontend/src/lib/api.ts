@@ -9,6 +9,55 @@ import type {
   StudiesResponse,
   StudyInfo,
 } from "./types";
+import {
+  STATIC_STATUS,
+  STATIC_STUDIES,
+  staticAsk,
+  staticImageSearch,
+  staticStudy,
+  staticStudySearch,
+} from "./staticData";
+
+/* ---------- Demo mode: bundled static data when the API is unavailable ---------- */
+
+let demoMode = false;
+const demoListeners = new Set<(on: boolean) => void>();
+
+export function isDemoMode(): boolean {
+  return demoMode;
+}
+
+export function subscribeDemoMode(listener: (on: boolean) => void): () => void {
+  demoListeners.add(listener);
+  return () => demoListeners.delete(listener);
+}
+
+function enterDemoMode(): void {
+  if (demoMode) return;
+  demoMode = true;
+  for (const listener of demoListeners) listener(true);
+}
+
+function isUnavailable(error: unknown, notFoundCounts = false): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status === 0 || error.status >= 500 || (notFoundCounts && error.status === 404);
+}
+
+/** Run the live request; on API unavailability fall back to bundled demo data. */
+async function withStatic<T>(
+  run: () => Promise<T>,
+  fallback: () => T,
+  options?: { notFoundCounts?: boolean },
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const notFoundCounts = options?.notFoundCounts || demoMode;
+    if (!isUnavailable(error, notFoundCounts)) throw error;
+    enterDemoMode();
+    return fallback();
+  }
+}
 
 export interface RateLimitInfo {
   limit: number | null;
@@ -154,7 +203,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, init);
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
     throw new ApiError("Could not reach the service. Check your connection and try again.", {
       status: 0,
       detail: "network error",
@@ -168,34 +218,55 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /* ---------- Endpoints ---------- */
 
 export function getStatus(signal?: AbortSignal): Promise<StatusResponse> {
-  return request<StatusResponse>("/api/status", { signal, cache: "no-store" });
+  return withStatic(
+    () => request<StatusResponse>("/api/status", { signal, cache: "no-store" }),
+    () => STATIC_STATUS,
+    { notFoundCounts: true },
+  );
 }
 
 export function getStudies(signal?: AbortSignal): Promise<StudiesResponse> {
-  return request<StudiesResponse>("/api/studies", { signal });
+  return withStatic(
+    () => request<StudiesResponse>("/api/studies", { signal }),
+    () => STATIC_STUDIES,
+    { notFoundCounts: true },
+  );
 }
 
 export function getStudy(studyId: string, signal?: AbortSignal): Promise<{ mode: "study"; query: StudyInfo }> {
-  return request(`/api/studies/${encodeURIComponent(studyId)}`, { signal });
+  return withStatic(
+    () => request<{ mode: "study"; query: StudyInfo }>(`/api/studies/${encodeURIComponent(studyId)}`, { signal }),
+    () => ({ mode: "study", query: staticStudy(studyId) }),
+  );
 }
 
 export function searchStudy(studyId: string, k: number): Promise<SearchResponse> {
-  return request<SearchResponse>("/api/search/study", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ study_id: studyId, k }),
-  });
+  return withStatic(
+    () =>
+      request<SearchResponse>("/api/search/study", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ study_id: studyId, k }),
+      }),
+    () => staticStudySearch(studyId, k),
+  );
 }
 
 export function searchImages(files: File[], k: number): Promise<SearchResponse> {
   const form = new FormData();
   for (const file of files) form.append("files", file);
   form.append("k", String(k));
-  return request<SearchResponse>("/api/search/images", { method: "POST", body: form });
+  return withStatic(
+    () => request<SearchResponse>("/api/search/images", { method: "POST", body: form }),
+    () => staticImageSearch(files, k),
+  );
 }
 
 export function askQuestion(form: FormData): Promise<RagResponse> {
-  return request<RagResponse>("/api/ask", { method: "POST", body: form });
+  return withStatic(
+    () => request<RagResponse>("/api/ask", { method: "POST", body: form }),
+    () => staticAsk(String(form.get("question") ?? ""), String(form.get("study_id") ?? "") || null),
+  );
 }
 
 export function getConfidence(jobId: string, signal?: AbortSignal): Promise<ConfidenceJob> {
@@ -212,8 +283,51 @@ export interface StreamHandlers {
  * Consume `POST /api/ask/stream` (Server-Sent Events over fetch).
  * HTTP errors are thrown as ApiError; a dropped stream or a missing `final`
  * event throws a plain Error so the caller can fall back to `POST /api/ask`.
+ * When the API is unavailable, the bundled static demo answer is streamed
+ * through the same handlers instead.
  */
 export async function streamAsk(form: FormData, handlers: StreamHandlers): Promise<RagResponse> {
+  try {
+    return await streamAskLive(form, handlers);
+  } catch (error) {
+    if (!isUnavailable(error, demoMode)) throw error;
+    enterDemoMode();
+    return emitStaticStream(form, handlers);
+  }
+}
+
+function emitStaticStream(form: FormData, handlers: StreamHandlers): RagResponse {
+  const result = staticAsk(
+    String(form.get("question") ?? ""),
+    String(form.get("study_id") ?? "") || null,
+  );
+  handlers.onSections?.({
+    type: "sections",
+    sections: result.sections,
+    stats: result.stats,
+    query: result.query,
+    corpus: result.corpus,
+    request_id: result.request_id,
+  });
+  handlers.onStart?.({
+    type: "start",
+    generator: result.generator ?? "static demo snapshot",
+    fallback_from: null,
+  });
+  const answer = result.answer ?? "";
+  let chunk = "";
+  for (const token of answer.split(/(\s+)/)) {
+    chunk += token;
+    if (chunk.length >= 24) {
+      handlers.onToken?.({ type: "token", text: chunk });
+      chunk = "";
+    }
+  }
+  if (chunk) handlers.onToken?.({ type: "token", text: chunk });
+  return result;
+}
+
+async function streamAskLive(form: FormData, handlers: StreamHandlers): Promise<RagResponse> {
   let response: Response;
   try {
     response = await fetch("/api/ask/stream", {

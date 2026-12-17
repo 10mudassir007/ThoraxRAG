@@ -42,7 +42,13 @@ export function BrandMark() {
   );
 }
 
-export function SiteHeader({ state }: { state: "loading" | "ready" | "error" }) {
+export function SiteHeader({
+  state,
+  demo,
+}: {
+  state: "loading" | "ready" | "error";
+  demo: boolean;
+}) {
   const [stuck, setStuck] = useState(false);
 
   useEffect(() => {
@@ -74,7 +80,12 @@ export function SiteHeader({ state }: { state: "loading" | "ready" | "error" }) 
         </a>
         <div className="header-meta">
           <span className="pill">For clinical use only</span>
-          {state === "ready" ? (
+          {demo ? (
+            <span className="pill pill--demo" title="The API is unavailable; bundled static demo data is shown.">
+              <span className="pill__dot" aria-hidden="true" />
+              Demo
+            </span>
+          ) : state === "ready" ? (
             <span className="pill pill--live">
               <span className="pill__dot" aria-hidden="true" />
               Live
