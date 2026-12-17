@@ -37,6 +37,11 @@ app/static/assets/
 .vscode/
 .idea/
 
+# Local working notes and agent/tool configuration
+PROJECT_STATUS.md
+opencode.json
+Setup_Cloud_Guide.md
+
 # OS files
 .DS_Store
 Thumbs.db
